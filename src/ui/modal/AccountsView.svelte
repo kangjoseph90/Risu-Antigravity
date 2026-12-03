@@ -26,7 +26,10 @@
     async function loadQuota(account: AccountSummary) {
         try {
             if (!account.email) await AuthManager.fetchUserProfile(account.id).catch(() => {});
-            const result = await AntigravityManager.fetchUserQuotaSummary(account.id);
+            const [result] = await Promise.all([
+                AntigravityManager.fetchUserQuotaSummary(account.id),
+                AntigravityManager.loadAccountData(account.id).catch(() => undefined),
+            ]);
             if (alive) quotas = { ...quotas, [account.id]: { groups: result.groups || [] } };
         } catch {
             if (alive) quotas = { ...quotas, [account.id]: { error: 'Could not load usage. Try Reload usage or add this account again to sign in.' } };

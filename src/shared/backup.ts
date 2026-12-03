@@ -128,7 +128,13 @@ export class BackupManager {
                 }
                 return [name, value];
             });
-        if (accounts) await AccountManager.replace(accounts);
+        if (accounts) {
+            await AccountManager.replace(accounts);
+            // Retire old credential slots only during an explicit settings import/restore.
+            for (const name of legacyAccountArgs) {
+                await RisuAPI.setArg(name, ['is_logged_in', 'opt_out', 'credit_overage'].includes(name) ? 0 : '');
+            }
+        }
         for (const [name, value] of entries) await RisuAPI.setArg(name, value);
         
         eventEmitter.emit(AppEvent.BACKUP_RESTORE);
