@@ -6,8 +6,7 @@ import { RequestType } from "../shared/types";
 import { parseRequestType } from "../shared/util";
 import { applyPluginParams, getGenerationConfig, getPluginParams, getSafetySettings } from "./config";
 import { parseGeminiChat } from "./format";
-import { requestGenerateContent, requestGenerateStreamContent } from "./request";
-import { handleResponse, handleStreamResponse } from "./response";
+import { generateWithRouting } from './request';
 
 export async function handleRequest(args: PluginV2ProviderArgument, abortSignal?: AbortSignal): Promise<PluginV2ProviderResult> {
     const requestType = parseRequestType(args.mode);
@@ -61,11 +60,5 @@ export async function handleRequest(args: PluginV2ProviderArgument, abortSignal?
         }
     };
 
-    if (stream) {
-        const res = await requestGenerateStreamContent(body, abortSignal);
-        return await handleStreamResponse(res);
-    } else {
-        const res = await requestGenerateContent(body, abortSignal);
-        return handleResponse(res);
-    }
+    return generateWithRouting(body, stream, abortSignal);
 }

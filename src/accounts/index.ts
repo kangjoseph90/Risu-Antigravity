@@ -1,6 +1,7 @@
 import { RisuAPI } from '../api';
 import { ACCOUNTS } from '../plugin';
 import { AppEvent, eventEmitter } from '../shared/events';
+import { defaultRouting, parseRoutingSettings, type RoutingMode, type RoutingSettings } from './routing-settings';
 
 export interface Account {
     id: string;
@@ -22,6 +23,7 @@ export interface AccountState {
     version: 1;
     activeAccountId: string | null;
     accounts: Account[];
+    routing?: RoutingSettings;
 }
 const emptyState = (): AccountState => ({ version: 1, activeAccountId: null, accounts: [] });
 const stringFields = ['id', 'googleId', 'email', 'name', 'picture', 'accessToken', 'refreshToken', 'expiresAt', 'projectId', 'serviceTier'] as const;
@@ -48,7 +50,8 @@ export function parseAccountState(raw: unknown): AccountState {
     if (state.activeAccountId !== null && (typeof state.activeAccountId !== 'string' || !ids.has(state.activeAccountId))) {
         throw new Error('Invalid active account in settings.');
     }
-    return { version: 1, activeAccountId: state.activeAccountId, accounts };
+    return { version: 1, activeAccountId: state.activeAccountId, accounts,
+        ...(state.routing === undefined ? {} : { routing: parseRoutingSettings(state.routing, ids) }) };
 }
 
 /** Old flat arguments are converted only by the explicit settings import/restore path. */
@@ -83,9 +86,9 @@ export class AccountManager {
         if (!account) throw new Error('Select an account in Antigravity settings, or add an account.');
         return account;
     }
-    static async list(): Promise<{ accounts: AccountSummary[]; activeAccountId: string | null }> {
+    static async list(): Promise<{ accounts: AccountSummary[]; activeAccountId: string | null; routing?: RoutingSettings }> {
         const state = await this.read();
-        return { activeAccountId: state.activeAccountId, accounts: state.accounts.map(({ accessToken, refreshToken, expiresAt, ...summary }) => summary) };
+        return { activeAccountId: state.activeAccountId, routing: state.routing || defaultRouting(), accounts: state.accounts.map(({ accessToken, refreshToken, expiresAt, ...summary }) => summary) };
     }
     private static mutate<T>(change: (state: AccountState) => T): Promise<T> {
         const operation = this.writes.catch(() => {}).then(async () => {
@@ -108,7 +111,7 @@ export class AccountManager {
         await operation;
     }
     static async add(account: Account): Promise<string> {
-        return this.mutate(state => {
+        const id = await this.mutate(state => {
             const existing = state.accounts.find(item => (account.googleId && item.googleId === account.googleId)
                 || ((!account.googleId || !item.googleId) && account.email && item.email.toLowerCase() === account.email.toLowerCase()));
             if (existing) {
@@ -118,6 +121,8 @@ export class AccountManager {
             state.activeAccountId = existing?.id ?? account.id;
             return state.activeAccountId;
         });
+        eventEmitter.emit(AppEvent.ACCOUNT_SIGNED_IN, id);
+        return id;
     }
     static async update(accountId: string, patch: Partial<Omit<Account, 'id'>>, expected?: Pick<Account, 'accessToken' | 'refreshToken'>): Promise<void> {
         await this.mutate(state => {
@@ -132,6 +137,19 @@ export class AccountManager {
         await this.mutate(state => {
             if (!state.accounts.some(item => item.id === accountId)) throw new Error('Account no longer exists.');
             state.activeAccountId = accountId;
+        });
+        eventEmitter.emit(AppEvent.ACCOUNT_SELECTED, accountId);
+    }
+    static async setRoutingMode(mode: RoutingMode): Promise<void> {
+        await this.mutate(state => { state.routing = { ...(state.routing || defaultRouting()), mode }; });
+    }
+    static async setRoutingIncluded(accountId: string, included: boolean): Promise<void> {
+        await this.mutate(state => {
+            if (!state.accounts.some(account => account.id === accountId)) throw new Error('Account no longer exists.');
+            const routing = state.routing || defaultRouting();
+            const excluded = new Set(routing.excludedAccountIds);
+            if (included) excluded.delete(accountId); else excluded.add(accountId);
+            state.routing = { ...routing, excludedAccountIds: [...excluded] };
         });
     }
     static async remove(accountId: string): Promise<void> {

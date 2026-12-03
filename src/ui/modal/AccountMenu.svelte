@@ -5,10 +5,13 @@
     import { limitingFraction, quotaGroupLabel, quotaWindowLabel, remainingLabel, resetLabel, updatedLabel, type QuotaGroup } from '../../accounts/usage';
     import AccountAvatar from './AccountAvatar.svelte';
     import { formatAccountTier } from '../../accounts/tiers';
+    import { accountRouter, type AccountHold } from '../../accounts/router';
+    import type { RoutingMode } from '../../accounts/routing-settings';
 
     const dispatch = createEventDispatcher();
     let opened = false;
     let switchingId = '';
+    let routingBusy = false;
     let error = '';
     let now = Date.now();
     let trigger: HTMLButtonElement;
@@ -16,6 +19,10 @@
     $: active = accounts.find(account => account.id === $accountMonitor.activeAccountId);
     $: current = active ? $accountMonitor.statuses[active.id] : undefined;
     $: refreshing = Object.values($accountMonitor.statuses).some(status => status.loading);
+    $: automatic = $accountMonitor.routing.mode !== 'manual';
+    $: lastUsed = accounts.find(account => account.id === $accountRouter.lastUsed?.accountId);
+    $: health = Object.fromEntries(accounts.map(account => [account.id,
+        accountHealth(account.id, $accountRouter.holds, $accountMonitor.statuses[account.id]?.authRequired, now)]));
     // Share columns across accounts without assuming the server always returns two groups.
     $: columns = [...new Set(accounts.flatMap(account => ($accountMonitor.statuses[account.id]?.quota || []).map(group => group.displayName)))];
     export function close() { opened = false; }
@@ -25,13 +32,31 @@
     }
     function toggle() { opened = !opened; error = ''; if (opened) void accountMonitor.refresh(); }
     async function activate(id: string) {
-        if (switchingId || id === active?.id) return;
+        if (switchingId || (id === active?.id && $accountMonitor.routing.mode !== 'fallback')) return;
         switchingId = id; error = '';
         try { await AccountManager.activate(id); await accountMonitor.refresh(); }
         catch { error = 'Could not switch accounts. Try again.'; }
         finally { switchingId = ''; }
     }
     function add() { opened = false; dispatch('login'); }
+    async function setMode(mode: RoutingMode) {
+        routingBusy = true; error = '';
+        try { await AccountManager.setRoutingMode(mode); await accountMonitor.refresh(); }
+        catch { error = 'Could not save account usage settings.'; }
+        finally { routingBusy = false; }
+    }
+    function modeChanged(event: Event) { void setMode((event.currentTarget as HTMLSelectElement).value as RoutingMode); }
+    async function setIncluded(id: string, included: boolean) {
+        routingBusy = true; error = '';
+        try { await AccountManager.setRoutingIncluded(id, included); await accountMonitor.refresh(); }
+        catch { error = 'Could not update enabled accounts.'; }
+        finally { routingBusy = false; }
+    }
+    function accountHealth(id: string, allHolds: AccountHold[], authRequired: boolean | undefined, at: number): string {
+        const holds = allHolds.filter(hold => hold.accountId === id && hold.until > at);
+        if (authRequired || holds.some(hold => hold.reason === 'auth')) return 'Sign in again to use this account.';
+        return holds.length ? 'Some models are temporarily paused after an error. Other available models can still be used.' : '';
+    }
     function groupTitle(group: QuotaGroup): string {
         const fraction = limitingFraction(group);
         const bucket = group.buckets.find(item => item.remainingFraction === fraction);
@@ -84,6 +109,14 @@
                 </div>
             {:else if accounts.length}<p class="choose-note">Choose an account to see its usage.</p>{/if}
             {#if accounts.length}
+                <div class="routing-controls">
+                    <div class="routing-mode"><label for="account-routing-mode">Account usage</label><select id="account-routing-mode" aria-label="Account usage" value={$accountMonitor.routing.mode} disabled={routingBusy || !!switchingId} on:change={modeChanged}>
+                        <option value="manual">Manual</option><option value="fallback">Fallback</option><option value="round-robin">Round-robin</option>
+                    </select></div>
+                    {#if automatic}<p class="routing-hint">{$accountMonitor.routing.mode === 'fallback' ? 'Keep using a successful account until it fails.' : 'Rotate requests between checked accounts.'}</p>
+                        {#if lastUsed}<p class="last-used" aria-live="polite">Last used: <span>{lastUsed.name || lastUsed.email}</span></p>{/if}
+                    {/if}
+                </div>
                 <div class="account-list" style={`--quota-columns:${Math.max(1, columns.length)}`}>
                     <div class="account-list-inner">
                         <div class="list-heading account-grid"><span>Accounts</span>
@@ -93,10 +126,11 @@
                         {#each accounts as account (account.id)}
                             {@const status = $accountMonitor.statuses[account.id]}
                             <div class="account-row account-grid" class:selected={account.id === active?.id}>
-                                <button class="choose-account" aria-label={`Use ${account.email || account.name}`} aria-pressed={account.id === active?.id} disabled={!!switchingId} on:click={() => activate(account.id)}>
-                                    <span class="row-profile"><span class="selected-mark">{#if switchingId === account.id}<span class="switch-spinner"></span>{:else if account.id === active?.id}✓{/if}</span>
+                                {#if automatic}<label class="routing-include" title="Include this account in automatic requests"><input type="checkbox" aria-label={`Include ${account.email || account.name} in automatic routing`} checked={!$accountMonitor.routing.excludedAccountIds.includes(account.id)} disabled={routingBusy || !!switchingId} on:change={(event) => setIncluded(account.id, event.currentTarget.checked)} /></label>{/if}
+                                <button class="choose-account" aria-label={`${$accountMonitor.routing.mode === 'round-robin' ? 'View' : 'Use'} ${account.email || account.name}`} title={$accountMonitor.routing.mode === 'fallback' ? 'Prefer this account for future requests when available' : undefined} aria-pressed={account.id === active?.id} disabled={!!switchingId || routingBusy} on:click={() => activate(account.id)}>
+                                    <span class="row-profile"><span class="selected-mark">{#if switchingId === account.id}<span class="switch-spinner"></span>{:else if account.id === active?.id && !automatic}✓{/if}</span>
                                         <AccountAvatar name={account.name} email={account.email} picture={account.picture} />
-                                        <span class="row-identity"><span class="row-name-line"><span class="row-name" title={account.name || account.email}>{account.name || account.email || 'Google account'}</span><span class="row-tier" title={formatAccountTier(account)}>{formatAccountTier(account).replace(/^Google AI (Pro|Plus|Ultra)$/, '$1')}</span></span><span class="row-email" title={account.email}>{account.email}</span></span>
+                                        <span class="row-identity"><span class="row-name-line"><span class="row-name" title={account.name || account.email}>{account.name || account.email || 'Google account'}</span><span class="row-tier" title={formatAccountTier(account)}>{formatAccountTier(account).replace(/^Google AI (Pro|Plus|Ultra)$/, '$1')}</span>{#if health[account.id]}<span class="routing-health" title={health[account.id]} aria-label={health[account.id]}>!</span>{/if}</span><span class="row-email" title={account.email}>{account.email}</span></span>
                                     </span>
                                     {#each columns as column}
                                         {@const group = status?.quota?.find(item => item.displayName === column)}
@@ -107,7 +141,7 @@
                                     {/each}
                                     {#if !columns.length}<span class="row-status">{status?.loading ? '…' : status?.quotaError ? 'Retry ↻' : '—'}</span>{/if}
                                 </button>
-                                <button class="remove-account icon-button" aria-label={`Remove ${account.email || account.name}`} title="Remove account" disabled={!!switchingId} on:click={() => dispatch('remove', account.id)}>
+                                <button class="remove-account icon-button" aria-label={`Remove ${account.email || account.name}`} title="Remove account" disabled={!!switchingId || routingBusy} on:click={() => dispatch('remove', account.id)}>
                                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7"/></svg>
                                 </button>
                             </div>
@@ -115,12 +149,13 @@
                     </div>
                 </div>
             {:else}<p class="empty-note">Your Google accounts and usage, in one place.<br />You can also import a settings backup.</p>{/if}
-            <div class="menu-footer"><button class="add-account" disabled={!!switchingId} on:click={add}><span class="plus">＋</span>{accounts.length ? 'Add account' : 'Add Google account'}</button></div>
+            <div class="menu-footer"><button class="add-account" disabled={!!switchingId || routingBusy} on:click={add}><span class="plus">＋</span>{accounts.length ? 'Add account' : 'Add Google account'}</button></div>
         </div>
     {/if}
 </div>
 
 <style>
+    .routing-controls{padding:10px 16px;border-top:1px solid #ffffff0a}.routing-mode{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:#b6b6c1}.routing-mode select{font:inherit;color:#d5d5df;background:#ffffff05;border:1px solid #ffffff12;border-radius:5px;padding:4px 7px;max-width:145px}.routing-mode select option{background:#232326}.routing-hint,.last-used{font-size:10px;color:#8e8e9b;margin:6px 0 0;line-height:1.5}.last-used>span{color:#b8bfce}.account-row{position:relative}.routing-include{position:absolute;z-index:1;left:3px;top:50%;transform:translateY(-50%);width:23px;height:36px;display:flex;align-items:center;justify-content:center;cursor:pointer}.routing-include input{width:13px;height:13px;margin:0;accent-color:#91a6d4;cursor:pointer}.routing-health{color:#d1ac8c;font-size:10px;flex-shrink:0}
     .account-control{position:relative;font-size:12px;color:#e4e4e7}
     button{font:inherit;cursor:pointer}button:disabled{cursor:default;opacity:.5}button:focus-visible{outline:2px solid #819ddb;outline-offset:2px}
     .profile-trigger{display:flex;align-items:center;gap:9px;padding:5px 9px 5px 5px;border-radius:9px;text-align:left;max-width:220px;transition:background .15s}.profile-trigger:hover,.profile-trigger[aria-expanded=true]{background:#ffffff08}

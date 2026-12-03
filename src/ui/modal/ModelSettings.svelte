@@ -9,6 +9,7 @@
     export let catalogLoading = false;
     export let catalogError: string | undefined = undefined;
     export let hasAccount = false;
+    export let automaticRouting = false;
     export let currentModelId: string = "";
     export let currentParams: ModelParameters = {};
     export let currentReasoningLevel: ReasoningLevel | undefined = undefined;
@@ -107,16 +108,16 @@
             class="w-full px-4 py-2.5 bg-[#252528] border border-zinc-700 rounded-xl text-white focus:outline-none focus:border-blue-500 transition-colors"
         >
             {#if !modelAvailable}
-                <option value={currentModelId} disabled>{!hasAccount ? 'Sign in to load models' : !catalog ? (catalogLoading ? 'Loading models…' : 'Models unavailable') : `${getModel(currentModelId)?.displayName || 'Saved model'} · unavailable for this account`}</option>
+                <option value={currentModelId} disabled>{!hasAccount ? 'Sign in to load models' : !catalog ? (catalogLoading ? 'Loading models…' : 'Models unavailable') : `${getModel(currentModelId)?.displayName || 'Saved model'} · unavailable for ${automaticRouting ? 'enabled accounts' : 'this account'}`}</option>
             {/if}
             {#each visibleModels as model}
                 <option value={model.id}>{model.displayName}</option>
             {/each}
         </select>
         {#if hasAccount && catalog && !selectionAvailable}
-            <p class="text-xs text-amber-300/70">Your saved selection is unavailable for this account. Choose an available model and reasoning level.</p>
+            <p class="text-xs text-amber-300/70">Your saved selection is unavailable for {automaticRouting ? 'enabled accounts' : 'this account'}. Choose an available model and reasoning level.</p>
         {/if}
-        {#if catalogError}<p class="text-xs text-zinc-500">{catalog ? 'Showing the last model list. ' : ''}Refresh from the account menu to try again.</p>{/if}
+        {#if catalogError}<p class="text-xs text-zinc-500">{catalogError}</p>{/if}
         {#if !showOlderModels && selectedOlderModel && modelAvailable}
             <p class="text-xs text-zinc-400">
                 Your saved older model is kept selected. Enable "Show older models" to see all models.
