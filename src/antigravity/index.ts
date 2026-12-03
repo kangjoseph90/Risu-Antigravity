@@ -86,29 +86,30 @@ export class AntigravityManager {
         const account = await AccountManager.require(accountId);
         const projectId = await this.ensureInitialized(account.id);
         const token = await AuthManager.getAccessToken(account.id);
-        return { projectId, token, creditOverage: account.creditOverage };
+        return { projectId, token };
     }
 
     static async nativeFetchAntigravity(path: string, args: NativeFetchArgs, accountId?: string): Promise<Response> {
         const context = await this.requestContext(accountId);
-        const body = typeof args.body === 'string' ? JSON.parse(args.body) : undefined;
-        if (!body || typeof body !== 'object') throw new Error('Invalid Antigravity request body.');
+        const parsed = typeof args.body === 'string' ? JSON.parse(args.body) : undefined;
+        if (!parsed || typeof parsed !== 'object') throw new Error('Invalid Antigravity request body.');
+        // Credit overage is retired, including values supplied by old settings or callers.
+        const { enabledCreditTypes: _credits, ...body } = parsed;
         return RisuAPI.nativeFetch(`${ANTIGRAVITY_ENDPOINT}:${path}`, {
             ...args,
             headers: { ...args.headers, Authorization: `Bearer ${context.token}`, 'User-Agent': getGenerationUserAgent(body.model) },
-            body: JSON.stringify({ ...body, project: context.projectId,
-                ...(context.creditOverage ? { enabledCreditTypes: ['GOOGLE_ONE_AI'] } : {}) }),
+            body: JSON.stringify({ ...body, project: context.projectId }),
         });
     }
 
     static async risuFetchAntigravity(path: string, args: GlobalFetchArgs = {}, accountId?: string): Promise<GlobalFetchResult> {
         const context = await this.requestContext(accountId);
         if (!args.body || typeof args.body !== 'object') throw new Error('Invalid Antigravity request body.');
+        const { enabledCreditTypes: _credits, ...body } = args.body;
         return RisuAPI.risuFetch(`${ANTIGRAVITY_ENDPOINT}:${path}`, {
             ...args,
             headers: { ...args.headers, Authorization: `Bearer ${context.token}`, 'User-Agent': getGenerationUserAgent(args.body.model) },
-            body: { ...args.body, project: context.projectId,
-                ...(context.creditOverage ? { enabledCreditTypes: ['GOOGLE_ONE_AI'] } : {}) },
+            body: { ...body, project: context.projectId },
         });
     }
 }

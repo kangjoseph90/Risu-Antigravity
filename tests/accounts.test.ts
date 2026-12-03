@@ -86,7 +86,7 @@ test('manual selection, deduplicated sign-in, removal and reload preserve indepe
     await assert.rejects(AccountManager.activate('removed'));
 });
 
-test('normal and SSE requests pin token, project and per-account overage across a manual switch', async () => {
+test('normal and SSE requests pin account identity across a switch and never enable retired credit overage', async () => {
     for (const stream of [false,true]) {
         await setup([account('a',{expiresAt:'2000-01-01',creditOverage:true}),account('b')]);
         const started = deferred<void>(); const refreshed = deferred<Response>(); const sent: any[] = [];
@@ -96,15 +96,15 @@ test('normal and SSE requests pin token, project and per-account overage across 
             return url.includes('streamGenerateContent') ? new Response('data: {"response":{"candidates":[]}}\n\n') : Response.json({response:{}});
         };
         const request = stream
-            ? AntigravityManager.nativeFetchAntigravity('streamGenerateContent?alt=sse',{body:JSON.stringify({model:'gemini-4-carbon-low'})})
-            : AntigravityManager.risuFetchAntigravity('generateContent',{body:{model:'gemini-4-carbon-low'}});
+            ? AntigravityManager.nativeFetchAntigravity('streamGenerateContent?alt=sse',{body:JSON.stringify({model:'gemini-4-carbon-low',enabledCreditTypes:['GOOGLE_ONE_AI']})})
+            : AntigravityManager.risuFetchAntigravity('generateContent',{body:{model:'gemini-4-carbon-low',enabledCreditTypes:['GOOGLE_ONE_AI']}});
         await started.promise;
         await AccountManager.activate('b');
         refreshed.resolve(Response.json({access_token:'new-access-a',expires_in:3600}));
         await request;
         assert.equal(sent[0].headers.Authorization,'Bearer new-access-a');
         assert.equal(sent[0].body.project,'project-a');
-        assert.deepEqual(sent[0].body.enabledCreditTypes,['GOOGLE_ONE_AI']);
+        assert.equal('enabledCreditTypes' in sent[0].body,false);
         await AntigravityManager.risuFetchAntigravity('generateContent',{body:{model:'gemini-4-carbon-low'}});
         assert.equal(sent[1].headers.Authorization,'Bearer access-b');
         assert.equal(sent[1].body.project,'project-b');

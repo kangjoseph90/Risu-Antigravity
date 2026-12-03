@@ -166,7 +166,7 @@
 
         <div class="h-6 w-px bg-zinc-700/50 mx-1"></div>
 
-        <AccountMenu bind:this={accountMenu} on:login={() => dispatch('login')} on:remove={(event) => dispatch('remove', event.detail)} on:quota={(event) => dispatch('quota', event.detail)} />
+        <AccountMenu bind:this={accountMenu} on:login={() => dispatch('login')} on:remove={(event) => dispatch('remove', event.detail)} />
 
         <button
             class="p-2 text-zinc-400 hover:text-white hover:bg-zinc-700/50 rounded-lg transition-all duration-200 ml-1"
