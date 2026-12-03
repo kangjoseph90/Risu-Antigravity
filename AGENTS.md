@@ -34,6 +34,7 @@ These instructions apply to agents working in this repository. Treat new model s
 | Parameter merging and serialization | `src/chat/config.ts`, `src/chat/index.ts` |
 | Model selection and parameter UI | `src/ui/modal/ModelSettings.svelte` |
 | Account/quota requests and display | `src/antigravity/index.ts`, `src/accounts/monitor.ts`, `src/ui/modal/AccountMenu.svelte` |
+| Account routing, cooldowns and stream retry boundary | `src/accounts/router.ts`, `src/chat/request.ts`, `src/chat/response.ts` |
 | Fixed providers for each Risu request purpose | `src/chat/providers.ts` |
 
 - Keep reasoning suffixes out of internal model IDs. Map actual request IDs explicitly in `reasoningIds`; never infer suffix conventions. Models without selectable reasoning use `requestId`.
@@ -42,6 +43,8 @@ These instructions apply to agents working in this repository. Treat new model s
 - API v3 registers fixed Chat, Memory, Emotion, Translate, and Other providers, each using its tab's settings. Add new models to the tabs' model list. Do not return to registering a separate Risu provider for every model.
 - The v3 migration was tested against RisuAI `v2026.10.295`; use that as historical evidence, not a permanent latest-version assumption. Use asynchronous v3 APIs and `nativeFetch` from the plugin's iframe. Keep quick backups in plugin-scoped arguments: `pluginStorage` was shared across plugins in that release.
 - Do not infer request purpose from v3 `args.mode`; Risu currently overwrites it with `v3`. Verify catalog update/removal APIs before attempting updates through re-registration, which can leave duplicate metadata.
+
+- Automatic routing must keep the exact request model/reasoning ID and explicit account identity. Do not retry bad parameters, safety blocks, ambiguous transport failures or any stream after its first output. Preserve cancellation and the manual default; never change the viewed account as a routing side effect.
 
 ## Parameter compatibility
 

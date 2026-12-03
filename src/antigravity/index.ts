@@ -4,6 +4,8 @@ import { AccountManager } from '../accounts';
 import { RisuAPI } from '../api';
 import type { NativeFetchArgs, GlobalFetchArgs, GlobalFetchResult } from '../api';
 import { CLI_USER_AGENT, CATALOG_USER_AGENT, getGenerationUserAgent } from './client';
+import { AccountAuthError } from '../shared/errors';
+import { checkAborted } from '../shared/abort';
 const ANTIGRAVITY_ENDPOINT = 'https://daily-cloudcode-pa.googleapis.com/v1internal';
 
 const metadata = { ide_type: 'ANTIGRAVITY', ide_version: '2.5.5', ide_name: 'antigravity' };
@@ -73,10 +75,13 @@ export class AntigravityManager {
     private static async fetchAntigravity(path: string, body: any, accountId: string,
         userAgent = 'antigravity/2.5.5 windows/amd64 google-api-nodejs-client/10.3.0'): Promise<any> {
         const token = await AuthManager.getAccessToken(accountId);
-        const response = await RisuAPI.risuFetch(`${ANTIGRAVITY_ENDPOINT}:${path}`, {
-            method: 'POST', abortSignal: AbortSignal.timeout(30_000), headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json',
+        const send = (accessToken: string) => RisuAPI.risuFetch(`${ANTIGRAVITY_ENDPOINT}:${path}`, {
+            method: 'POST', abortSignal: AbortSignal.timeout(30_000), headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json',
                 'User-Agent': userAgent, 'x-goog-api-client': 'gl-node/22.21.1' }, body,
         });
+        let response = await send(token);
+        if (response.status === 401) response = await send(await AuthManager.getAccessToken(accountId, true));
+        if (response.status === 401) throw new AccountAuthError(true);
         if (!response.ok) throw new Error(`Antigravity API error (HTTP ${response.status}).`);
         return response.data;
     }
@@ -90,7 +95,9 @@ export class AntigravityManager {
     }
 
     static async nativeFetchAntigravity(path: string, args: NativeFetchArgs, accountId?: string): Promise<Response> {
+        checkAborted(args.signal);
         const context = await this.requestContext(accountId);
+        checkAborted(args.signal);
         const parsed = typeof args.body === 'string' ? JSON.parse(args.body) : undefined;
         if (!parsed || typeof parsed !== 'object') throw new Error('Invalid Antigravity request body.');
         // Credit overage is retired, including values supplied by old settings or callers.
@@ -103,7 +110,9 @@ export class AntigravityManager {
     }
 
     static async risuFetchAntigravity(path: string, args: GlobalFetchArgs = {}, accountId?: string): Promise<GlobalFetchResult> {
+        checkAborted(args.abortSignal);
         const context = await this.requestContext(accountId);
+        checkAborted(args.abortSignal);
         if (!args.body || typeof args.body !== 'object') throw new Error('Invalid Antigravity request body.');
         const { enabledCreditTypes: _credits, ...body } = args.body;
         return RisuAPI.risuFetch(`${ANTIGRAVITY_ENDPOINT}:${path}`, {

@@ -27,6 +27,8 @@ const { AuthManager } = await import('../src/auth');
 const { AntigravityManager } = await import('../src/antigravity');
 const { BackupManager } = await import('../src/shared/backup');
 const { ModelManager } = await import('../src/model');
+// The legacy host binds globals on import, so install its mock before loading routing cases.
+await import('./routing-cases');
 
 const account = (id: string, overrides: Partial<Account> = {}): Account => ({
     id, googleId: id, email: `${id}@example.test`, name: id.toUpperCase(), picture: '', accessToken: `access-${id}`,
@@ -64,6 +66,85 @@ test('old flat args are ignored on ordinary reads and migrate only through expli
     assert.equal(state.accounts[0].creditOverage, true);
     assert.equal(state.activeAccountId, state.accounts[0].id);
     assert.equal(await AuthManager.isLoggedIn(), true);
+});
+
+test('routing mode and participation persist through backups; old imports remain manual and invalid routing is rejected', async () => {
+    await setup();
+    assert.equal((await AccountManager.list()).routing?.mode, 'manual');
+    await AccountManager.setRoutingMode('round-robin');
+    await AccountManager.setRoutingIncluded('b', false);
+    assert.equal(await BackupManager.backup(), true);
+    await AccountManager.setRoutingMode('manual');
+    assert.equal(await BackupManager.restore(), true);
+    assert.deepEqual((await AccountManager.list()).routing, { mode: 'round-robin', excludedAccountIds: ['b'] });
+    const before = JSON.stringify(await AccountManager.read());
+    assert.equal(await BackupManager.importBackupFromText(JSON.stringify({ version: '1.0', data: { accounts: JSON.stringify({ ...JSON.parse(before), routing: { mode: 'unknown', excludedAccountIds: [] } }) } })), false);
+    assert.equal(JSON.stringify(await AccountManager.read()), before);
+    await AccountManager.remove('b');
+    assert.deepEqual((await AccountManager.list()).routing?.excludedAccountIds, []);
+    await AccountManager.replace({ version: 1, accounts: [account('a')], activeAccountId: 'a' });
+    assert.equal((await AccountManager.list()).routing?.mode, 'manual');
+});
+
+test('real request adapters rotate normal/SSE generation, pin projects, refresh a rejected token once and fall back on 429', async () => {
+    const { accountRouter } = await import('../src/accounts/router');
+    const { accountMonitor } = await import('../src/accounts/monitor');
+    const { generateWithRouting } = await import('../src/chat/request');
+    const model = 'gemini-4-hydrogen-low';
+    for (const stream of [false, true]) {
+        await setup(); accountMonitor.stop(); accountRouter.reset();
+        await AccountManager.setRoutingMode('round-robin');
+        const sent: any[] = []; let rejected = false; let refreshes = 0; let limited = false;
+        fetchMock = async (url, args) => {
+            if (url.includes('oauth2.googleapis.com')) { refreshes++; return Response.json({ access_token: 'renewed-a', expires_in: 3600 }); }
+            const who = args.headers.Authorization.endsWith('-a') ? 'a' : 'b';
+            if (url.includes('fetchAvailableModels')) return Response.json({ models: { [model]: {} } });
+            if (url.includes('retrieveUserQuotaSummary')) return Response.json({ groups: [] });
+            if (url.includes('loadCodeAssist')) return Response.json({ cloudaicompanionProject: `project-${who}`, paidTier: { name: 'Pro' } });
+            if (url.includes('userinfo')) return Response.json({ id: who, email: `${who}@example.test`, name: who, picture: '' });
+            const body = JSON.parse(args.body); sent.push({ who, project: body.project, model: body.model });
+            if (who === 'a' && !rejected) { rejected = true; return Response.json({ error: { code: 401 } }, { status: 401 }); }
+            if (who === 'a' && limited) return Response.json({ error: { code: 429 } }, { status: 429, headers: { 'Retry-After': '60' } });
+            const data = { response: { candidates: [{ content: { parts: [{ text: who.toUpperCase() }] } }] } };
+            return stream ? new Response('data: '+JSON.stringify(data)+'\n\n') : Response.json(data);
+        };
+        const read = async () => {
+            const result = await generateWithRouting({ model }, stream);
+            if (typeof result.content === 'string') return result.content;
+            let value = ''; const reader = result.content.getReader();
+            while (true) { const next = await reader.read(); if (next.done) break; value += next.value; }
+            return value;
+        };
+        assert.equal(await read(), 'A'); assert.equal(refreshes, 1);
+        assert.equal(await read(), 'B');
+        limited = true; assert.equal(await read(), 'B');
+        assert.deepEqual(sent.map(item => item.who), ['a', 'a', 'b', 'a', 'b']);
+        assert.ok(sent.every(item => item.model === model && item.project === `project-${item.who}`));
+        assert.equal((await AccountManager.read()).activeAccountId, 'a');
+    }
+    accountMonitor.stop(); accountRouter.reset();
+});
+
+test('catalog authentication retries use the renewed token and mark accounts that need sign-in', async () => {
+    await setup(); let attempts = 0; let refreshes = 0;
+    fetchMock = async (url, args) => {
+        if (url.includes('oauth2.googleapis.com')) { refreshes++; return Response.json({ access_token: 'renewed-a', expires_in: 3600 }); }
+        attempts++;
+        return args.headers.Authorization === 'Bearer renewed-a' ? Response.json({ models: {} }) : Response.json({ error: {} }, { status: 401 });
+    };
+    assert.deepEqual(await AntigravityManager.fetchAvailableModels('a'), { models: {} });
+    assert.equal(attempts, 2); assert.equal(refreshes, 1);
+    const { AccountMonitor } = await import('../src/accounts/monitor');
+    const { AccountAuthError } = await import('../src/shared/errors');
+    let expired = true;
+    const monitor = new AccountMonitor({ list: () => AccountManager.list(), now: () => 1_000_000,
+        profile: async () => ({ name: '', email: '', picture: '' }), tier: async () => ({}),
+        quota: async () => { if (expired) throw new AccountAuthError(true); return { groups: [] }; },
+        catalog: async () => { if (expired) throw new AccountAuthError(true); return { models: {} }; } });
+    let status: any; const unsubscribe = monitor.subscribe(value => status = value);
+    await monitor.refresh(); assert.equal(status.statuses.a.authRequired, true);
+    expired = false; await monitor.refresh(true); assert.equal(status.statuses.a.authRequired, false);
+    unsubscribe(); monitor.stop();
 });
 
 test('manual selection, deduplicated sign-in, removal and reload preserve independent identities', async () => {

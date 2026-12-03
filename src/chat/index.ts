@@ -4,8 +4,7 @@ import { ModelManager } from "../model";
 import { getRequestModelId } from "../model/list";
 import { applyPluginParams, getGenerationConfig, getPluginParams, getSafetySettings } from "./config";
 import { parseGeminiChat } from "./format";
-import { requestGenerateContent, requestGenerateStreamContent } from "./request";
-import { handleResponse, handleStreamResponse } from "./response";
+import { generateWithRouting } from './request';
 
 export async function handleRequest(args: PluginV2ProviderArgument, abortSignal?: AbortSignal, type: ConfiguredRequestType = RequestType.Chat): Promise<PluginV2ProviderResult> {
     const config = ModelManager.getConfig(type);
@@ -58,11 +57,5 @@ export async function handleRequest(args: PluginV2ProviderArgument, abortSignal?
         }
     };
 
-    if (stream) {
-        const res = await requestGenerateStreamContent(body, abortSignal);
-        return await handleStreamResponse(res);
-    } else {
-        const res = await requestGenerateContent(body, abortSignal);
-        return handleResponse(res);
-    }
+    return generateWithRouting(body, stream, abortSignal);
 }

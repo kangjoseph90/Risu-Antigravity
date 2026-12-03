@@ -6,6 +6,7 @@
     import { BackupManager } from "../shared/backup";
     import { AccountManager } from "../accounts";
     import { accountMonitor } from "../accounts/monitor";
+    import { routingSelection } from '../accounts/selection';
     import { alert, confirm, prompt } from "./popup";
 
     import ModalHeader from "./modal/ModalHeader.svelte";
@@ -20,6 +21,7 @@
     let currentReasoningLevel: ReasoningLevel | undefined;
     let currentParams: ModelParameters = {};
     let modalHeader: ModalHeader;
+    $: selection = routingSelection($accountMonitor);
 
     onMount(() => { loadModelConfig(activeTab); void accountMonitor.refresh(); });
     onDestroy(saveCurrentConfig);
@@ -150,10 +152,11 @@
             <!-- Content -->
             <div class="flex-1 overflow-y-auto bg-[#1e1e20]">
                 <ModelSettings
-                    catalog={$accountMonitor.activeAccountId ? $accountMonitor.statuses[$accountMonitor.activeAccountId]?.catalog : undefined}
-                    catalogLoading={$accountMonitor.activeAccountId ? $accountMonitor.statuses[$accountMonitor.activeAccountId]?.loading ?? true : false}
-                    catalogError={$accountMonitor.activeAccountId ? $accountMonitor.statuses[$accountMonitor.activeAccountId]?.catalogError : undefined}
-                    hasAccount={!!$accountMonitor.activeAccountId}
+                    catalog={selection.catalog}
+                    catalogLoading={selection.loading}
+                    catalogError={selection.error}
+                    hasAccount={selection.hasAccount}
+                    automaticRouting={selection.automatic}
                     bind:currentModelId
                     bind:currentParams
                     bind:currentReasoningLevel

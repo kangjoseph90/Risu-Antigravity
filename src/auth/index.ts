@@ -1,5 +1,6 @@
 import { RisuAPI } from "../api";
 import { AccountManager, type Account } from "../accounts";
+import { AccountAuthError } from '../shared/errors';
 const CLIENT_ID =
   '1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com';
 const CLIENT_SECRET = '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';
@@ -10,6 +11,8 @@ const SCOPES = [
   'https://www.googleapis.com/auth/cclog',
   'https://www.googleapis.com/auth/experimentsandconfigs',
 ].join(' ');
+
+
 
 
 
@@ -82,9 +85,9 @@ export class AuthManager {
         return state.accounts.some(account => account.id === state.activeAccountId);
     }
 
-    static async getAccessToken(accountId?: string): Promise<string> {
+    static async getAccessToken(accountId?: string, forceRefresh = false): Promise<string> {
         const account = await AccountManager.require(accountId);
-        if (account.accessToken && Date.now() + 60_000 < Date.parse(account.expiresAt)) return account.accessToken;
+        if (!forceRefresh && account.accessToken && Date.now() + 60_000 < Date.parse(account.expiresAt)) return account.accessToken;
         const pending = this.refreshes.get(account.id);
         if (pending) return pending;
         const refresh = this.refreshAccount(account);
@@ -99,7 +102,11 @@ export class AuthManager {
         const response = await RisuAPI.nativeFetch('https://oauth2.googleapis.com/token', {
             method: 'POST', signal: AbortSignal.timeout(30_000), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: params.toString(),
         });
-        if (!response.ok) throw new Error(`Google authentication failed (HTTP ${response.status}). Sign in again from Accounts.`);
+        if (!response.ok) {
+            let code = '';
+            try { code = (await response.json()).error; } catch { /* Status still identifies an authentication failure. */ }
+            throw new AccountAuthError(response.status === 401 || code === 'invalid_grant', response.status);
+        }
         const tokens = await response.json();
         if (typeof tokens.access_token !== 'string' || !tokens.access_token || !Number.isFinite(Number(tokens.expires_in)) || Number(tokens.expires_in) <= 0) {
             throw new Error('Invalid Google authentication response.');
@@ -108,7 +115,7 @@ export class AuthManager {
     }
 
     private static async refreshAccount(account: Account): Promise<string> {
-        if (!account.refreshToken) throw new Error('This account needs to sign in again. Open Accounts to add it again.');
+        if (!account.refreshToken) throw new AccountAuthError(true);
         const tokens = await this.tokenRequest(new URLSearchParams({ refresh_token: account.refreshToken, grant_type: 'refresh_token' }));
         await AccountManager.update(account.id, {
             accessToken: tokens.access_token,

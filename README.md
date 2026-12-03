@@ -20,6 +20,7 @@ You are responsible for complying with the applicable terms of service and usage
 
 -   **Secure Login**: Handles authentication securely using access tokens.
 -   **Token Management**: Automatically manages access token expiration and refreshing.
+-   **Multiple Accounts**: Switch manually, fall back on errors, or rotate requests across enabled accounts.
 
 ### Model Management
 

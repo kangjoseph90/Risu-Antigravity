@@ -147,7 +147,8 @@ test('fixed providers route v3 requests to independent tabs and read changed set
     assert.equal(sent[1].body.model, 'gemini-3.8-flash-low');
     assert.equal(sent[1].body.request.generationConfig.temperature, 0.7);
     assert.ok(sent[1].url.endsWith(':streamGenerateContent?alt=sse'));
-    assert.equal(sent[1].signal, controller.signal);
+    assert.ok(sent[1].signal instanceof AbortSignal);
+    assert.equal(controller.signal.aborted, false);
     ModelManager.setConfig(RequestType.Chat, {model_id:'gemini-3.8-flash',reasoning_level:'high',parameters:{use_stream:true}});
     assert.equal(await read((await providers.get('[Antigravity] Chat')!(args)).content), 'ROUTED_OK');
     assert.equal(sent[2].body.model, 'gemini-3.8-flash-high');

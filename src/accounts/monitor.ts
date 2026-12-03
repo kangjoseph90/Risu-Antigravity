@@ -5,6 +5,8 @@ import { AntigravityManager } from '../antigravity';
 import { parseModelCatalog, type ModelCatalog } from '../model/catalog';
 import { parseQuotaGroups, type QuotaGroup } from './usage';
 import { AppEvent, eventEmitter } from '../shared/events';
+import { defaultRouting, type RoutingSettings } from './routing-settings';
+import { AccountAuthError } from '../shared/errors';
 
 export const USAGE_REFRESH_MS = 60_000;
 export const CATALOG_REFRESH_MS = 5 * 60_000;
@@ -16,11 +18,13 @@ export interface AccountStatus {
     catalogUpdatedAt?: number;
     catalogError?: string;
     loading: boolean;
+    authRequired?: boolean;
 }
 export interface MonitorState {
     accounts: AccountSummary[];
     activeAccountId: string | null;
     statuses: Record<string, AccountStatus>;
+    routing: RoutingSettings;
     error?: string;
 }
 interface MonitorDependencies {
@@ -39,7 +43,7 @@ const defaults: MonitorDependencies = {
 
 /** The cache contains display data and allowed model IDs only, never OAuth credentials. */
 export class AccountMonitor {
-    private state: MonitorState = { accounts: [], activeAccountId: null, statuses: {} };
+    private state: MonitorState = { accounts: [], activeAccountId: null, statuses: {}, routing: defaultRouting() };
     private store = writable(this.state);
     readonly subscribe = this.store.subscribe;
     private pending = new Map<string, Promise<void>>();
@@ -85,6 +89,7 @@ export class AccountMonitor {
             const listed = await this.deps.list();
             if (revision !== this.revision || request !== this.listRequest) return;
             this.state.accounts = listed.accounts; this.state.activeAccountId = listed.activeAccountId; this.state.error = undefined;
+            this.state.routing = listed.routing || defaultRouting();
             const ids = new Set(listed.accounts.map(a => a.id));
             for (const id of Object.keys(this.state.statuses)) if (!ids.has(id)) {
                 this.epochs.delete(id); this.pending.delete(id); this.profiled.delete(id); this.lastAttempt.delete(id);
@@ -106,11 +111,11 @@ export class AccountMonitor {
         const valid = () => epoch === this.epochs.get(id);
         this.state.statuses[id] = { ...previous, loading: true }; this.emit();
         const update = (patch: Partial<AccountStatus>) => { if (valid()) { this.state.statuses[id] = { ...this.state.statuses[id], ...patch }; this.emit(); } };
-        const quota = this.deps.quota(id).then(data => update({ quota: parseQuotaGroups(data), quotaUpdatedAt: this.deps.now(), quotaError: undefined }))
-            .catch(() => update({ quotaError: 'Usage could not be refreshed.' }));
+        const quota = this.deps.quota(id).then(data => update({ quota: parseQuotaGroups(data), quotaUpdatedAt: this.deps.now(), quotaError: undefined, authRequired: false }))
+            .catch(error => update({ quotaError: 'Usage could not be refreshed.', ...(error instanceof AccountAuthError && error.needsLogin ? { authRequired: true } : {}) }));
         const catalogDue = force || !previous?.catalogUpdatedAt || now - previous.catalogUpdatedAt >= CATALOG_REFRESH_MS;
-        const catalog = catalogDue ? this.deps.catalog(id).then(data => update({ catalog: parseModelCatalog(data), catalogUpdatedAt: this.deps.now(), catalogError: undefined }))
-            .catch(() => update({ catalogError: 'Models could not be refreshed.' })) : Promise.resolve();
+        const catalog = catalogDue ? this.deps.catalog(id).then(data => update({ catalog: parseModelCatalog(data), catalogUpdatedAt: this.deps.now(), catalogError: undefined, authRequired: false }))
+            .catch(error => update({ catalogError: 'Models could not be refreshed.', ...(error instanceof AccountAuthError && error.needsLogin ? { authRequired: true } : {}) })) : Promise.resolve();
         const tier = catalogDue ? this.deps.tier(id).catch(() => {}) : Promise.resolve();
         const profile = this.profiled.has(id) ? Promise.resolve() : this.deps.profile(id).then(() => { if (valid()) this.profiled.add(id); }).catch(() => {});
         const operation = Promise.all([quota, catalog, tier, profile]).then(async () => {
@@ -118,7 +123,7 @@ export class AccountMonitor {
             // Re-read only summaries after profile/tier updates; never trigger another network refresh here.
             const request = ++this.listRequest;
             const listed = await this.deps.list();
-            if (valid() && request === this.listRequest) { this.state.accounts = listed.accounts; this.state.activeAccountId = listed.activeAccountId; }
+            if (valid() && request === this.listRequest) { this.state.accounts = listed.accounts; this.state.activeAccountId = listed.activeAccountId; this.state.routing = listed.routing || defaultRouting(); }
             update({ loading: false });
         }).catch(() => update({ loading: false }));
         this.pending.set(id, operation);
