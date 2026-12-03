@@ -11,14 +11,10 @@
     import ModalHeader from "./modal/ModalHeader.svelte";
     import RequestTypeSidebar from "./modal/RequestTypeSidebar.svelte";
     import ModelSettings from "./modal/ModelSettings.svelte";
-    import QuotaView from "./modal/QuotaView.svelte";
 
     export let onClose: () => void;
 
     let activeTab: ConfiguredRequestType = RequestType.Chat;
-    let activeView: "settings" | "quota" = "settings";
-    let quotaAccountId = "";
-    let quotaAccountLabel = "";
     // Local state for the current tab's config to bind to inputs
     let currentModelId = "";
     let currentReasoningLevel: ReasoningLevel | undefined;
@@ -44,15 +40,6 @@
         catch { await alert("Could not remove the account."); }
     }
 
-    async function handleQuota(event?: CustomEvent<string>) {
-        try {
-            const account = await AccountManager.require(event?.detail || undefined);
-            quotaAccountId = account.id;
-            quotaAccountLabel = account.email || account.name;
-            activeView = "quota";
-        } catch { await alert("Select an account first."); }
-    }
-
     function loadModelConfig(type: ConfiguredRequestType) {
         const config = ModelManager.getConfig(type);
         currentModelId = config.model_id;
@@ -73,7 +60,6 @@
         const type = event.detail;
         saveCurrentConfig(); // Save previous tab
         activeTab = type;
-        activeView = "settings";
         loadModelConfig(type);
     }
 
@@ -150,7 +136,6 @@
             on:close={onClose}
             on:login={handleLogin}
             on:remove={handleRemove}
-            on:quota={handleQuota}
             on:quickBackup={handleQuickBackup}
             on:quickRestore={handleQuickRestore}
             on:export={handleExport}
@@ -160,28 +145,21 @@
 
         <!-- Body -->
         <div class="flex flex-col md:flex-row flex-1 overflow-hidden">
-            {#if activeView === "quota"}
-                <!-- Quota View (full width, no sidebar) -->
-                <div class="flex-1 overflow-y-auto bg-[#1e1e20]">
-                    {#key quotaAccountId}<QuotaView accountId={quotaAccountId} accountLabel={quotaAccountLabel} on:back={() => activeView = "settings"} />{/key}
-                </div>
-            {:else}
-                <RequestTypeSidebar requestTypes={[...REQUEST_TYPES]} {activeTab} on:tabChange={handleTabChange} />
+            <RequestTypeSidebar requestTypes={[...REQUEST_TYPES]} {activeTab} on:tabChange={handleTabChange} />
 
-                <!-- Content -->
-                <div class="flex-1 overflow-y-auto bg-[#1e1e20]">
-                    <ModelSettings
-                        catalog={$accountMonitor.activeAccountId ? $accountMonitor.statuses[$accountMonitor.activeAccountId]?.catalog : undefined}
-                        catalogLoading={$accountMonitor.activeAccountId ? $accountMonitor.statuses[$accountMonitor.activeAccountId]?.loading ?? true : false}
-                        catalogError={$accountMonitor.activeAccountId ? $accountMonitor.statuses[$accountMonitor.activeAccountId]?.catalogError : undefined}
-                        hasAccount={!!$accountMonitor.activeAccountId}
-                        bind:currentModelId
-                        bind:currentParams
-                        bind:currentReasoningLevel
-                        on:saveConfig={saveCurrentConfig}
-                    />
-                </div>
-            {/if}
+            <!-- Content -->
+            <div class="flex-1 overflow-y-auto bg-[#1e1e20]">
+                <ModelSettings
+                    catalog={$accountMonitor.activeAccountId ? $accountMonitor.statuses[$accountMonitor.activeAccountId]?.catalog : undefined}
+                    catalogLoading={$accountMonitor.activeAccountId ? $accountMonitor.statuses[$accountMonitor.activeAccountId]?.loading ?? true : false}
+                    catalogError={$accountMonitor.activeAccountId ? $accountMonitor.statuses[$accountMonitor.activeAccountId]?.catalogError : undefined}
+                    hasAccount={!!$accountMonitor.activeAccountId}
+                    bind:currentModelId
+                    bind:currentParams
+                    bind:currentReasoningLevel
+                    on:saveConfig={saveCurrentConfig}
+                />
+            </div>
         </div>
     </div>
 </div>

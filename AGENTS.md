@@ -33,7 +33,7 @@ These instructions apply to agents working in this repository. Treat new model s
 | Saved settings and legacy ID migration | `src/model/config.ts`, `src/model/index.ts` |
 | Parameter merging and serialization | `src/chat/config.ts`, `src/chat/index.ts` |
 | Model selection and parameter UI | `src/ui/modal/ModelSettings.svelte` |
-| Account/quota requests and display | `src/antigravity/index.ts`, `src/ui/modal/QuotaView.svelte` |
+| Account/quota requests and display | `src/antigravity/index.ts`, `src/accounts/monitor.ts`, `src/ui/modal/AccountMenu.svelte` |
 | Fixed providers for each Risu request purpose | `src/chat/providers.ts` |
 
 - Keep reasoning suffixes out of internal model IDs. Map actual request IDs explicitly in `reasoningIds`; never infer suffix conventions. Models without selectable reasoning use `requestId`.
@@ -60,7 +60,7 @@ These instructions apply to agents working in this repository. Treat new model s
 - For live Risu tests, identify the latest release tag and verify installation, selection of fixed providers, settings UI and sidebar icon, generation, and persistence after reload.
 - Preserve current settings before updating a dev instance. Check whether manual plugin updates reset arguments or reloads duplicate catalog entries. Never dump credential backups or complete host debug logs.
 - Determine quota behavior from the actual `retrieveUserQuotaSummary` groups, buckets, descriptions, and account tier. Do not infer a shared Gemini quota from a model-name prefix.
-- Compare remaining quota and reset times before and after requests when needed. Rounding or delayed updates can hide usage; no visible change does not prove zero consumption. Do not enable credit overage for testing without user authorization.
+- Compare remaining quota and reset times before and after requests when needed. Rounding or delayed updates can hide usage; no visible change does not prove zero consumption. Credit overage is retired; saved compatibility fields must never enable it in requests.
 - If access restrictions prevent generation tests, record ID/catalog confirmation separately from live generation. When releasing, state the unverified scope briefly and accurately in the README and release notes.
 
 ## Checks and release
