@@ -3,6 +3,9 @@ const ARGON_USER_AGENT = 'antigravity/cli/1.3.6 (aidev_client; os_type=windows; 
 
 export const CLI_USER_AGENT = 'antigravity/cli/1.5.8 (aidev_client; os_type=windows; arch=amd64; auth_method=consumer)';
 
+// Catalog discovery uses the current official CLI build without changing generation clients.
+export const CATALOG_USER_AGENT = 'antigravity/cli/1.5.22 (aidev_client; os_type=windows; arch=amd64; auth_method=consumer)';
+
 const NEON_USER_AGENT = 'antigravity/cli/1.5.12 (aidev_client; os_type=windows; arch=amd64; auth_method=consumer)';
 
 export function getGenerationUserAgent(model: unknown): string {

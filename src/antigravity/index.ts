@@ -1,8 +1,9 @@
 import { AuthManager } from '../auth';
+import { readAccountTier } from '../accounts/tiers';
 import { AccountManager } from '../accounts';
 import { RisuAPI } from '../api';
 import type { NativeFetchArgs, GlobalFetchArgs, GlobalFetchResult } from '../api';
-import { CLI_USER_AGENT, getGenerationUserAgent } from './client';
+import { CLI_USER_AGENT, CATALOG_USER_AGENT, getGenerationUserAgent } from './client';
 const ANTIGRAVITY_ENDPOINT = 'https://daily-cloudcode-pa.googleapis.com/v1internal';
 
 const metadata = { ide_type: 'ANTIGRAVITY', ide_version: '2.5.5', ide_name: 'antigravity' };
@@ -24,7 +25,8 @@ export class AntigravityManager {
     private static async initializeUser(accountId: string): Promise<string> {
         const data = await this.loadAccountData(accountId);
         let projectId = typeof data.cloudaicompanionProject === 'string' ? data.cloudaicompanionProject : data.cloudaicompanionProject?.id;
-        let serviceTier = data.paidTier?.name || data.currentTier?.name || data.currentTier?.id || '';
+        let tierInfo = readAccountTier(data) || { serviceTier: '', serviceTierId: '' };
+        let serviceTier = tierInfo.serviceTier;
         if (!projectId) {
             const tier = data.allowedTiers?.find((item: any) => item.isDefault);
             if (!tier?.id) throw new Error('No Antigravity project is available for this account.');
@@ -37,7 +39,7 @@ export class AntigravityManager {
             serviceTier ||= tier.name || tier.id;
         }
         if (!projectId) throw new Error('Antigravity account initialization did not finish. Please try again.');
-        await AccountManager.update(accountId, { projectId, serviceTier });
+        await AccountManager.update(accountId, { projectId, serviceTier, serviceTierId: tierInfo.serviceTierId });
         const account = await AccountManager.require(accountId);
         if (!account.optOut) {
             try {
@@ -51,14 +53,14 @@ export class AntigravityManager {
     static async fetchAvailableModels(accountId?: string): Promise<any> {
         const account = await AccountManager.require(accountId);
         const projectId = await this.ensureInitialized(account.id);
-        return this.fetchAntigravity('fetchAvailableModels', { project: projectId }, account.id);
+        return this.fetchAntigravity('fetchAvailableModels', { project: projectId }, account.id, CATALOG_USER_AGENT);
     }
 
     static async loadAccountData(accountId?: string): Promise<any> {
         const account = await AccountManager.require(accountId);
         const data = await this.fetchAntigravity('loadCodeAssist', { metadata }, account.id);
-        const serviceTier = data.paidTier?.name || data.currentTier?.name || data.currentTier?.id;
-        if (serviceTier && serviceTier !== account.serviceTier) await AccountManager.update(account.id, { serviceTier });
+        const tierInfo = readAccountTier(data);
+        if (tierInfo && (tierInfo.serviceTier !== account.serviceTier || tierInfo.serviceTierId !== account.serviceTierId)) await AccountManager.update(account.id, tierInfo);
         return data;
     }
 
@@ -72,7 +74,7 @@ export class AntigravityManager {
         userAgent = 'antigravity/2.5.5 windows/amd64 google-api-nodejs-client/10.3.0'): Promise<any> {
         const token = await AuthManager.getAccessToken(accountId);
         const response = await RisuAPI.risuFetch(`${ANTIGRAVITY_ENDPOINT}:${path}`, {
-            method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json',
+            method: 'POST', abortSignal: AbortSignal.timeout(30_000), headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json',
                 'User-Agent': userAgent, 'x-goog-api-client': 'gl-node/22.21.1' }, body,
         });
         if (!response.ok) throw new Error(`Antigravity API error (HTTP ${response.status}).`);

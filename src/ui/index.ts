@@ -1,3 +1,4 @@
+import { accountMonitor } from '../accounts/monitor';
 import Modal from './Modal.svelte';
 import { Popup } from './popup';
 import { RisuAPI } from '../api';
@@ -18,6 +19,7 @@ export class UI {
     }
 
     async initialize(): Promise<void> {
+        accountMonitor.start();
         await RisuAPI.registerSetting(() => this.open());
     }
 
@@ -37,6 +39,7 @@ export class UI {
     }
 
     destroy(): void {
+        accountMonitor.stop();
         this.modal?.$destroy();
         this.popup.$destroy();
         this.root.remove();

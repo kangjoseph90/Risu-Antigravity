@@ -13,6 +13,7 @@ export interface Account {
     expiresAt: string;
     projectId: string;
     serviceTier: string;
+    serviceTierId?: string;
     optOut: boolean;
     creditOverage: boolean;
 }
@@ -36,13 +37,13 @@ export function parseAccountState(raw: unknown): AccountState {
     const accounts = state.accounts.map((item: any) => {
         if (!item || stringFields.some(key => typeof item[key] !== 'string') || !item.id
             || typeof item.optOut !== 'boolean' || typeof item.creditOverage !== 'boolean'
-            || ids.has(item.id)) throw new Error('Invalid account settings.');
+            || (item.serviceTierId !== undefined && typeof item.serviceTierId !== 'string') || ['__proto__', 'prototype', 'constructor'].includes(item.id) || ids.has(item.id)) throw new Error('Invalid account settings.');
         ids.add(item.id);
         const identity = item.googleId || item.email.toLowerCase();
         if (identity && identities.has(identity)) throw new Error('Duplicate account in settings.');
         if (identity) identities.add(identity);
         const account = Object.fromEntries(stringFields.map(key => [key, item[key]]));
-        return { ...account, optOut: item.optOut, creditOverage: item.creditOverage } as Account;
+        return { ...account, serviceTierId: item.serviceTierId || '', optOut: item.optOut, creditOverage: item.creditOverage } as Account;
     });
     if (state.activeAccountId !== null && (typeof state.activeAccountId !== 'string' || !ids.has(state.activeAccountId))) {
         throw new Error('Invalid active account in settings.');
@@ -112,7 +113,7 @@ export class AccountManager {
                 || ((!account.googleId || !item.googleId) && account.email && item.email.toLowerCase() === account.email.toLowerCase()));
             if (existing) {
                 Object.assign(existing, account, { id: existing.id, refreshToken: account.refreshToken || existing.refreshToken,
-                    projectId: existing.projectId, serviceTier: existing.serviceTier, optOut: existing.optOut, creditOverage: existing.creditOverage });
+                    projectId: existing.projectId, serviceTier: existing.serviceTier, serviceTierId: existing.serviceTierId, optOut: existing.optOut, creditOverage: existing.creditOverage });
             } else state.accounts.push({ ...account });
             state.activeAccountId = existing?.id ?? account.id;
             return state.activeAccountId;
