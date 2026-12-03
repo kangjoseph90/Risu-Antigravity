@@ -5,8 +5,7 @@
     import { RequestType, REQUEST_TYPES, type ConfiguredRequestType, type ModelParameters, type ReasoningLevel } from "../shared/types";
     import { BackupManager } from "../shared/backup";
     import { AccountManager } from "../accounts";
-    import { eventEmitter, AppEvent } from "../shared/events";
-    import AccountsView from "./modal/AccountsView.svelte";
+    import { accountMonitor } from "../accounts/monitor";
     import { alert, confirm, prompt } from "./popup";
 
     import ModalHeader from "./modal/ModalHeader.svelte";
@@ -16,68 +15,32 @@
 
     export let onClose: () => void;
 
-    let isLoggedIn = false;
-    let userProfile: { name: string; picture: string; email: string } | null =
-        null;
-    let projectId = "";
-    let serviceTier = "";
-    let optOut = false;
-
     let activeTab: ConfiguredRequestType = RequestType.Chat;
-    let activeView: "settings" | "quota" | "accounts" = "settings";
+    let activeView: "settings" | "quota" = "settings";
     let quotaAccountId = "";
     let quotaAccountLabel = "";
-    let quotaBack: "settings" | "accounts" = "settings";
-    let accountError = "";
-    let statusVersion = 0;
-    let alive = true;
-
     // Local state for the current tab's config to bind to inputs
     let currentModelId = "";
     let currentReasoningLevel: ReasoningLevel | undefined;
     let currentParams: ModelParameters = {};
     let modalHeader: ModalHeader;
 
-    const accountsChanged = () => { void checkLoginStatus(); };
-    onMount(() => {
-        loadModelConfig(activeTab);
-        eventEmitter.on(AppEvent.ACCOUNTS_CHANGED, accountsChanged);
-        void checkLoginStatus();
-    });
-    onDestroy(() => {
-        alive = false;
-        eventEmitter.off(AppEvent.ACCOUNTS_CHANGED, accountsChanged);
-        saveCurrentConfig();
-    });
-
-    async function checkLoginStatus() {
-        const version = ++statusVersion;
-        try {
-            const state = await AccountManager.list();
-            if (!alive || version !== statusVersion) return;
-            const account = state.accounts.find(item => item.id === state.activeAccountId);
-            isLoggedIn = !!account;
-            userProfile = account ? { name: account.name || account.email || 'Google account', email: account.email, picture: account.picture } : null;
-            projectId = account?.projectId || '';
-            serviceTier = account?.serviceTier || '';
-            optOut = account?.optOut || false;
-            accountError = '';
-        } catch { accountError = 'Could not load accounts. Import a valid settings backup.'; }
-    }
+    onMount(() => { loadModelConfig(activeTab); void accountMonitor.refresh(); });
+    onDestroy(saveCurrentConfig);
 
     async function handleLogin() {
         try {
             await AuthManager.login();
-            await checkLoginStatus();
-            activeView = "accounts";
+            await accountMonitor.refresh(true);
         } catch (e) {
+            if (e instanceof Error && e.message === 'Login cancelled.') return;
             await alert(e instanceof Error ? e.message : "Login failed.");
         }
     }
 
-    async function handleLogout() {
-        if (!await confirm("Remove the active account from the plugin?")) return;
-        try { await AuthManager.logout(); await checkLoginStatus(); activeView = "accounts"; }
+    async function handleRemove(event: CustomEvent<string>) {
+        if (!await confirm("Remove this saved account from the plugin?")) return;
+        try { await AccountManager.remove(event.detail); await accountMonitor.refresh(); }
         catch { await alert("Could not remove the account."); }
     }
 
@@ -86,7 +49,6 @@
             const account = await AccountManager.require(event?.detail || undefined);
             quotaAccountId = account.id;
             quotaAccountLabel = account.email || account.name;
-            quotaBack = activeView === "accounts" ? "accounts" : "settings";
             activeView = "quota";
         } catch { await alert("Select an account first."); }
     }
@@ -133,7 +95,7 @@
             if (await BackupManager.restore()) {
                 loadModelConfig(activeTab);
                 await alert("Restored successfully!");
-                await checkLoginStatus();
+                await accountMonitor.refresh(true);
             } else {
                 await alert("Restore failed or no backup found.");
             }
@@ -150,7 +112,7 @@
             if (await BackupManager.importBackupFromFile(file)) {
                 loadModelConfig(activeTab);
                 await alert("Imported successfully!");
-                await checkLoginStatus();
+                await accountMonitor.refresh(true);
             } else {
                 await alert("Import failed.");
             }
@@ -162,7 +124,7 @@
         if (await BackupManager.importBackupFromText(json)) {
             loadModelConfig(activeTab);
             await alert("Imported successfully!");
-            await checkLoginStatus();
+            await accountMonitor.refresh(true);
         } else await alert("Import failed. Check the backup JSON.");
     }
 
@@ -185,16 +147,10 @@
     >
         <ModalHeader
             bind:this={modalHeader}
-            {isLoggedIn}
-            {userProfile}
-            {projectId}
-            {serviceTier}
-            {optOut}
             on:close={onClose}
             on:login={handleLogin}
-            on:logout={handleLogout}
-            on:quota={() => handleQuota()}
-            on:accounts={() => activeView = "accounts"}
+            on:remove={handleRemove}
+            on:quota={handleQuota}
             on:quickBackup={handleQuickBackup}
             on:quickRestore={handleQuickRestore}
             on:export={handleExport}
@@ -202,17 +158,12 @@
             on:importText={handleImportText}
         />
 
-        {#if accountError}<p role="alert" class="p-3 text-sm text-red-400">{accountError}</p>{/if}
         <!-- Body -->
         <div class="flex flex-col md:flex-row flex-1 overflow-hidden">
-            {#if activeView === "accounts"}
-                <div class="flex-1 overflow-y-auto bg-[#1e1e20]">
-                    <AccountsView on:back={() => activeView = "settings"} on:quota={handleQuota} />
-                </div>
-            {:else if activeView === "quota"}
+            {#if activeView === "quota"}
                 <!-- Quota View (full width, no sidebar) -->
                 <div class="flex-1 overflow-y-auto bg-[#1e1e20]">
-                    {#key quotaAccountId}<QuotaView accountId={quotaAccountId} accountLabel={quotaAccountLabel} on:back={() => activeView = quotaBack} />{/key}
+                    {#key quotaAccountId}<QuotaView accountId={quotaAccountId} accountLabel={quotaAccountLabel} on:back={() => activeView = "settings"} />{/key}
                 </div>
             {:else}
                 <RequestTypeSidebar requestTypes={[...REQUEST_TYPES]} {activeTab} on:tabChange={handleTabChange} />
@@ -220,6 +171,10 @@
                 <!-- Content -->
                 <div class="flex-1 overflow-y-auto bg-[#1e1e20]">
                     <ModelSettings
+                        catalog={$accountMonitor.activeAccountId ? $accountMonitor.statuses[$accountMonitor.activeAccountId]?.catalog : undefined}
+                        catalogLoading={$accountMonitor.activeAccountId ? $accountMonitor.statuses[$accountMonitor.activeAccountId]?.loading ?? true : false}
+                        catalogError={$accountMonitor.activeAccountId ? $accountMonitor.statuses[$accountMonitor.activeAccountId]?.catalogError : undefined}
+                        hasAccount={!!$accountMonitor.activeAccountId}
                         bind:currentModelId
                         bind:currentParams
                         bind:currentReasoningLevel

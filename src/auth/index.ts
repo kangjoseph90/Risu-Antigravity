@@ -95,7 +95,7 @@ export class AuthManager {
         params.set('client_id', CLIENT_ID);
         params.set('client_secret', CLIENT_SECRET);
         const response = await RisuAPI.nativeFetch('https://oauth2.googleapis.com/token', {
-            method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: params.toString(),
+            method: 'POST', signal: AbortSignal.timeout(30_000), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: params.toString(),
         });
         if (!response.ok) throw new Error(`Google authentication failed (HTTP ${response.status}). Sign in again from Accounts.`);
         const tokens = await response.json();
@@ -164,7 +164,7 @@ export class AuthManager {
 
     private static async loadProfile(token: string): Promise<any> {
         const response = await RisuAPI.nativeFetch('https://www.googleapis.com/oauth2/v1/userinfo?alt=json', {
-            headers: { Authorization: `Bearer ${token}` },
+            signal: AbortSignal.timeout(30_000), headers: { Authorization: `Bearer ${token}` },
         });
         if (!response.ok) throw new Error(`Failed to load Google profile (HTTP ${response.status}).`);
         return response.json();

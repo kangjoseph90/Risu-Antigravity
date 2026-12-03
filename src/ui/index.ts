@@ -1,3 +1,4 @@
+import { accountMonitor } from '../accounts/monitor';
 import OpenButton from './OpenButton.svelte';
 import { Popup } from './popup';
 export class UI {
@@ -37,6 +38,7 @@ export class UI {
     }
 
     initialize() {
+        accountMonitor.start();
         this.dispose();
         this.setupObserver();
         
@@ -154,6 +156,7 @@ export class UI {
     }
 
     destroy() {
+        accountMonitor.stop();
         this.dispose();
         this.removeOpenButton();
         this.removePopup();

@@ -181,6 +181,7 @@ test('multi-account backup round-trips across branches and malformed account imp
         assert.equal(JSON.stringify(await AccountManager.read()),original);
     }
     assert.throws(()=>parseAccountState({version:1,activeAccountId:'a',accounts:[account('a'),account('a')]}));
+    for(const id of ['__proto__','constructor','prototype'])assert.throws(()=>parseAccountState({version:1,activeAccountId:id,accounts:[account(id)]}));
     assert.equal(accountsFromBackup({model_config:'{}'}),undefined);
 });
 
@@ -216,4 +217,64 @@ test('adding Google accounts verifies identity, deduplicates re-login, and cance
     dialog=nextPrompt();login=AuthManager.login();callback(await dialog,'wrong-state');await assert.rejects(login,/callback/);
     assert.equal(calls,beforeCalls);
     assert.equal(JSON.stringify(await AccountManager.read()),before);
+});
+
+test('account status refreshes independently, coalesces requests, and keeps catalogs through quota-only polls', async () => {
+    const { AccountMonitor, USAGE_REFRESH_MS, CATALOG_REFRESH_MS } = await import('../src/accounts/monitor');
+    let now=1_000_000;let active='a';let fail=false;const calls={quota:0,catalog:0,profile:0,tier:0};
+    const summaries=[account('a'),account('b')];
+    const monitor=new AccountMonitor({
+        list:async()=>({accounts:summaries,activeAccountId:active}),now:()=>now,
+        quota:async(id)=>{calls.quota++;if(fail&&id==='a')throw new Error('private upstream error');return {groups:[{displayName:id,buckets:[{window:'weekly',remainingFraction:0.4}]}]};},
+        catalog:async(id)=>{calls.catalog++;if(fail&&id==='b')throw new Error('Unavailable');return {models:{[id==='a'?'gemini-4-carbon-low':'gemini-4-hydrogen-low']:{}}};},
+        profile:async()=>{calls.profile++;return {name:'Profile',email:'profile@example.test',picture:''};},
+        tier:async()=>{calls.tier++;return {};},
+    });
+    let state:any;const unsubscribe=monitor.subscribe(value=>state=value);
+    await Promise.all([monitor.refresh(),monitor.refresh()]);
+    assert.equal(calls.quota,2);assert.equal(calls.catalog,2);assert.equal(calls.profile,2);
+    assert.deepEqual(state.statuses.a.catalog.requestIds,['gemini-4-carbon-low']);
+    assert.deepEqual(state.statuses.b.catalog.requestIds,['gemini-4-hydrogen-low']);
+    active='b';await monitor.refresh();assert.equal(state.activeAccountId,'b');assert.equal(calls.quota,2);
+    now+=USAGE_REFRESH_MS;fail=true;await monitor.refresh();
+    assert.equal(calls.quota,4);assert.equal(calls.catalog,2);
+    assert.equal(state.statuses.a.quota[0].displayName,'a');assert.match(state.statuses.a.quotaError,/could not/);
+    assert.equal(state.statuses.b.quotaError,undefined);
+    now+=CATALOG_REFRESH_MS;await monitor.refresh();assert.equal(calls.catalog,4);assert.equal(calls.profile,2);
+    assert.match(state.statuses.b.catalogError,/could not/);
+    assert.deepEqual(state.statuses.b.catalog.requestIds,['gemini-4-hydrogen-low']);
+    await monitor.refresh(true);assert.equal(calls.quota,8);assert.equal(calls.catalog,6);
+    unsubscribe();monitor.stop();
+});
+
+test('late account responses cannot restore deleted accounts or overwrite a newly selected account', async () => {
+    const { AccountMonitor } = await import('../src/accounts/monitor');
+    let active='a';let summaries=[account('a'),account('b')];const gate=deferred<any>();let calls=0;
+    const monitor=new AccountMonitor({
+        list:async()=>({accounts:[...summaries],activeAccountId:active}),now:()=>1_000_000,
+        quota:async(id)=>{calls++;return id==='a'?gate.promise:{groups:[]};},
+        catalog:async()=>({models:{}}),profile:async()=>({name:'',email:'',picture:''}),tier:async()=>({}),
+    });
+    let state:any;const unsubscribe=monitor.subscribe(value=>state=value);
+    const pending=monitor.refresh();
+    while(calls<2)await new Promise(resolve=>setImmediate(resolve));
+    active='b';summaries=[account('b')];await monitor.refresh();
+    gate.resolve({groups:[{displayName:'Removed account',buckets:[]}]});await pending;
+    assert.equal(state.activeAccountId,'b');assert.deepEqual(state.accounts.map((a:any)=>a.id),['b']);assert.equal(state.statuses.a,undefined);
+    unsubscribe();monitor.stop();
+});
+
+test('periodic status monitoring starts once and stops its timer on unload', async t => {
+    const { AccountMonitor, USAGE_REFRESH_MS } = await import('../src/accounts/monitor');
+    t.mock.timers.enable({apis:['setInterval']});
+    let now=1_000_000;let calls=0;
+    const monitor=new AccountMonitor({
+        list:async()=>({accounts:[account('a')],activeAccountId:'a'}),now:()=>now,
+        quota:async()=>{calls++;return {groups:[]};},catalog:async()=>({models:{}}),
+        profile:async()=>({name:'',email:'',picture:''}),tier:async()=>({}),
+    });
+    monitor.start();monitor.start();await monitor.refresh();assert.equal(calls,1);
+    now+=USAGE_REFRESH_MS;t.mock.timers.tick(USAGE_REFRESH_MS);await monitor.refresh();assert.equal(calls,2);
+    monitor.stop();now+=USAGE_REFRESH_MS;t.mock.timers.tick(USAGE_REFRESH_MS);
+    await new Promise(resolve=>setImmediate(resolve));assert.equal(calls,2);t.mock.timers.reset();
 });
