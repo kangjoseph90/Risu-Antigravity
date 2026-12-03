@@ -1,9 +1,6 @@
-
 import { RisuAPI } from '../api';
 import { MODEL_CONFIG } from '../plugin';
-import { AppEvent, eventEmitter } from '../shared/events';
 import { RequestType } from '../shared/types';
-import { debounce } from '../shared/util';
 import { DEFAULT_MODEL_ID } from './list';
 import { normalizeModelConfig, type ModelConfiguration } from './config';
 
@@ -11,43 +8,26 @@ type ModelConfig = Partial<Record<RequestType, ModelConfiguration>>;
 
 export class ModelManager {
     private static config: ModelConfig = {};
-    private static readonly DEBOUNCE_WAIT = 500;
+    private static writes: Promise<void> = Promise.resolve();
 
-    static {
-        eventEmitter.on(AppEvent.BACKUP_RESTORE, () => this.init())
-    }
-
-    private static debouncedSave = debounce(() => {
-        RisuAPI.setArg(MODEL_CONFIG, JSON.stringify(ModelManager.config));
-    }, ModelManager.DEBOUNCE_WAIT);
-
-    static init() {
+    static async init(): Promise<void> {
+        await this.flush();
         try {
-            const storedMap = RisuAPI.getArg(MODEL_CONFIG) as string;
-            this.config = storedMap ? JSON.parse(storedMap) : {};
-            const before = JSON.stringify(this.config);
-            for (const type of Object.values(RequestType)) {
-                const config = this.config[type];
-                if (config) this.config[type] = normalizeModelConfig(config);
-            }
-            if (before !== JSON.stringify(this.config)) this.debouncedSave();
-        } catch (e) {
+            const raw = await RisuAPI.getArg(MODEL_CONFIG);
+            const stored = raw && raw !== 'undefined' ? JSON.parse(String(raw)) : {};
             this.config = {};
-            this.debouncedSave();
-        }
+            for (const type of Object.values(RequestType)) {
+                if (stored[type]) this.config[type] = normalizeModelConfig(stored[type]);
+            }
+        } catch { this.config = {}; }
     }
-
     static getConfig(type: RequestType): ModelConfiguration {
-        if (!this.config[type]) {
-            this.config[type] = normalizeModelConfig({ model_id: DEFAULT_MODEL_ID, parameters: {} });
-            this.debouncedSave();
-        }
-        return this.config[type]!
+        return this.config[type] ?? normalizeModelConfig({ model_id: DEFAULT_MODEL_ID, parameters: {} });
     }
-
-    static setConfig(type: RequestType, config: ModelConfiguration) {
+    static setConfig(type: RequestType, config: ModelConfiguration): void {
         this.config[type] = normalizeModelConfig(config);
-        this.debouncedSave();
+        const serialized = JSON.stringify(this.config);
+        this.writes = this.writes.catch(() => {}).then(() => RisuAPI.setArg(MODEL_CONFIG, serialized));
     }
-
+    static flush(): Promise<void> { return this.writes; }
 }

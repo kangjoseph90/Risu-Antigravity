@@ -13,6 +13,8 @@ export {
     OPT_OUT,
     MODEL_CONFIG,
     CREDIT_OVERAGE,
+    QUICK_BACKUP,
+    ACCOUNTS,
 };
 
 enum RisuArgType {
@@ -39,6 +41,8 @@ const SERVICE_TIER = 'service_tier'
 const OPT_OUT = 'opt_out'
 const MODEL_CONFIG = 'model_config'
 const CREDIT_OVERAGE = 'credit_overage'
+const QUICK_BACKUP = 'quick_backup'
+const ACCOUNTS = 'accounts'
 
 // Plugin Arguments Definition
 const RISU_ARGS: RisuArgs = {
@@ -51,6 +55,8 @@ const RISU_ARGS: RisuArgs = {
     [OPT_OUT]: RisuArgType.Int,
     [MODEL_CONFIG]: RisuArgType.String,
     [CREDIT_OVERAGE]: RisuArgType.Int,
+    [QUICK_BACKUP]: RisuArgType.String,
+    [ACCOUNTS]: RisuArgType.String,
 }
 
 
@@ -58,5 +64,5 @@ const RISU_ARGS: RisuArgs = {
  * 등록된 모든 Risu Arg 이름을 배열로 반환
  */
 export function getAllArgNames(): string[] {
-    return Object.keys(RISU_ARGS);
+    return Object.keys(RISU_ARGS).filter(name => name !== QUICK_BACKUP);
 }

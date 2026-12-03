@@ -140,13 +140,10 @@ export class RisuAPI {
         return rawAPI.nativeFetch(url, args);
     }
     static getArg(name: string): string | number | undefined {
-        if(RISU_ARGS[name] === undefined) return;
-        switch(RISU_ARGS[name]) {
-            case RisuArgType.Int:
-                return Number(rawAPI.getArg(getFullName(name)));
-            case RisuArgType.String:
-                return String(rawAPI.getArg(getFullName(name)));
-        }
+        if (!Object.prototype.hasOwnProperty.call(RISU_ARGS, name)) return undefined;
+        const value = rawAPI.getArg(getFullName(name));
+        if (value === undefined || value === null) return undefined;
+        return RISU_ARGS[name] === RisuArgType.Int ? Number(value) : String(value);
     }
     static setArg(name: string, value: string | number) {
         if(RISU_ARGS[name] === undefined) return;

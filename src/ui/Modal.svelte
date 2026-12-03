@@ -1,12 +1,13 @@
 <script lang="ts">
-    import { onMount } from "svelte";
+    import { onMount, onDestroy } from "svelte";
     import { AuthManager } from "../auth";
-    import { AntigravityManager } from "../antigravity";
     import { ModelManager } from "../model";
-    import { RequestType, type ModelParameters, type ReasoningLevel } from "../shared/types";
+    import { RequestType, REQUEST_TYPES, type ConfiguredRequestType, type ModelParameters, type ReasoningLevel } from "../shared/types";
     import { BackupManager } from "../shared/backup";
-    import { Logger } from "../shared/logger";
-    import { alert, confirm } from "./popup";
+    import { AccountManager } from "../accounts";
+    import { eventEmitter, AppEvent } from "../shared/events";
+    import AccountsView from "./modal/AccountsView.svelte";
+    import { alert, confirm, prompt } from "./popup";
 
     import ModalHeader from "./modal/ModalHeader.svelte";
     import RequestTypeSidebar from "./modal/RequestTypeSidebar.svelte";
@@ -22,8 +23,14 @@
     let serviceTier = "";
     let optOut = false;
 
-    let activeTab: RequestType = RequestType.Chat;
-    let activeView: "settings" | "quota" = "settings";
+    let activeTab: ConfiguredRequestType = RequestType.Chat;
+    let activeView: "settings" | "quota" | "accounts" = "settings";
+    let quotaAccountId = "";
+    let quotaAccountLabel = "";
+    let quotaBack: "settings" | "accounts" = "settings";
+    let accountError = "";
+    let statusVersion = 0;
+    let alive = true;
 
     // Local state for the current tab's config to bind to inputs
     let currentModelId = "";
@@ -31,61 +38,60 @@
     let currentParams: ModelParameters = {};
     let modalHeader: ModalHeader;
 
-    const requestTypes = Object.values(RequestType).filter(
-        (t) => t !== RequestType.Unknown
-    );
-
-    onMount(async () => {
-        await checkLoginStatus();
+    const accountsChanged = () => { void checkLoginStatus(); };
+    onMount(() => {
         loadModelConfig(activeTab);
+        eventEmitter.on(AppEvent.ACCOUNTS_CHANGED, accountsChanged);
+        void checkLoginStatus();
+    });
+    onDestroy(() => {
+        alive = false;
+        eventEmitter.off(AppEvent.ACCOUNTS_CHANGED, accountsChanged);
+        saveCurrentConfig();
     });
 
     async function checkLoginStatus() {
-        isLoggedIn = AuthManager.isLoggedIn();
-        if (isLoggedIn) {
-            try {
-                userProfile = await AuthManager.fetchUserProfile();
-
-                // Initialize Antigravity to get project ID and tier
-                try {
-                    await AntigravityManager.ensureInitialized();
-                    const antigravityInfo = AntigravityManager.getCachedInfo();
-                    projectId = antigravityInfo.projectId || "";
-                    serviceTier = antigravityInfo.serviceTier || "";
-                    optOut = antigravityInfo.optOut || false;
-                } catch (e) {
-                    Logger.error("Failed to initialize Antigravity:", e);
-                }
-            } catch (e) {
-                Logger.error("Error checking login status:", e);
-                isLoggedIn = false;
-            }
-        }
+        const version = ++statusVersion;
+        try {
+            const state = await AccountManager.list();
+            if (!alive || version !== statusVersion) return;
+            const account = state.accounts.find(item => item.id === state.activeAccountId);
+            isLoggedIn = !!account;
+            userProfile = account ? { name: account.name || account.email || 'Google account', email: account.email, picture: account.picture } : null;
+            projectId = account?.projectId || '';
+            serviceTier = account?.serviceTier || '';
+            optOut = account?.optOut || false;
+            accountError = '';
+        } catch { accountError = 'Could not load accounts. Import a valid settings backup.'; }
     }
 
     async function handleLogin() {
         try {
             await AuthManager.login();
             await checkLoginStatus();
+            activeView = "accounts";
         } catch (e) {
-            Logger.error("Login failed:", e);
+            await alert(e instanceof Error ? e.message : "Login failed.");
         }
     }
 
-    function handleLogout() {
-        AuthManager.logout();
-        isLoggedIn = false;
-        userProfile = null;
-        projectId = "";
-        serviceTier = "";
-        activeView = "settings";
+    async function handleLogout() {
+        if (!await confirm("Remove the active account from the plugin?")) return;
+        try { await AuthManager.logout(); await checkLoginStatus(); activeView = "accounts"; }
+        catch { await alert("Could not remove the account."); }
     }
 
-    function handleQuota() {
-        activeView = "quota";
+    async function handleQuota(event?: CustomEvent<string>) {
+        try {
+            const account = await AccountManager.require(event?.detail || undefined);
+            quotaAccountId = account.id;
+            quotaAccountLabel = account.email || account.name;
+            quotaBack = activeView === "accounts" ? "accounts" : "settings";
+            activeView = "quota";
+        } catch { await alert("Select an account first."); }
     }
 
-    function loadModelConfig(type: RequestType) {
+    function loadModelConfig(type: ConfiguredRequestType) {
         const config = ModelManager.getConfig(type);
         currentModelId = config.model_id;
         currentReasoningLevel = config.reasoning_level;
@@ -93,6 +99,7 @@
     }
 
     function saveCurrentConfig() {
+        if (!currentModelId) return;
         ModelManager.setConfig(activeTab, {
             model_id: currentModelId,
             reasoning_level: currentReasoningLevel,
@@ -100,7 +107,7 @@
         });
     }
 
-    function handleTabChange(event: CustomEvent<RequestType>) {
+    function handleTabChange(event: CustomEvent<ConfiguredRequestType>) {
         const type = event.detail;
         saveCurrentConfig(); // Save previous tab
         activeTab = type;
@@ -124,9 +131,9 @@
             )
         ) {
             if (await BackupManager.restore()) {
+                loadModelConfig(activeTab);
                 await alert("Restored successfully!");
                 await checkLoginStatus();
-                loadModelConfig(activeTab);
             } else {
                 await alert("Restore failed or no backup found.");
             }
@@ -141,14 +148,24 @@
         const file = event.detail;
         if (file) {
             if (await BackupManager.importBackupFromFile(file)) {
+                loadModelConfig(activeTab);
                 await alert("Imported successfully!");
                 await checkLoginStatus();
-                loadModelConfig(activeTab);
             } else {
                 await alert("Import failed.");
             }
         }
     }
+    async function handleImportText() {
+        const json = await prompt("Paste the full contents of your exported backup JSON.");
+        if (json === null) return;
+        if (await BackupManager.importBackupFromText(json)) {
+            loadModelConfig(activeTab);
+            await alert("Imported successfully!");
+            await checkLoginStatus();
+        } else await alert("Import failed. Check the backup JSON.");
+    }
+
 </script>
 
 <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
@@ -176,26 +193,29 @@
             on:close={onClose}
             on:login={handleLogin}
             on:logout={handleLogout}
-            on:quota={handleQuota}
+            on:quota={() => handleQuota()}
+            on:accounts={() => activeView = "accounts"}
             on:quickBackup={handleQuickBackup}
             on:quickRestore={handleQuickRestore}
             on:export={handleExport}
             on:importFile={handleImport}
+            on:importText={handleImportText}
         />
 
+        {#if accountError}<p role="alert" class="p-3 text-sm text-red-400">{accountError}</p>{/if}
         <!-- Body -->
         <div class="flex flex-col md:flex-row flex-1 overflow-hidden">
-            {#if activeView === "quota"}
+            {#if activeView === "accounts"}
+                <div class="flex-1 overflow-y-auto bg-[#1e1e20]">
+                    <AccountsView on:back={() => activeView = "settings"} on:quota={handleQuota} />
+                </div>
+            {:else if activeView === "quota"}
                 <!-- Quota View (full width, no sidebar) -->
                 <div class="flex-1 overflow-y-auto bg-[#1e1e20]">
-                    <QuotaView on:back={() => activeView = "settings"} />
+                    {#key quotaAccountId}<QuotaView accountId={quotaAccountId} accountLabel={quotaAccountLabel} on:back={() => activeView = quotaBack} />{/key}
                 </div>
             {:else}
-                <RequestTypeSidebar
-                    {requestTypes}
-                    {activeTab}
-                    on:tabChange={handleTabChange}
-                />
+                <RequestTypeSidebar requestTypes={[...REQUEST_TYPES]} {activeTab} on:tabChange={handleTabChange} />
 
                 <!-- Content -->
                 <div class="flex-1 overflow-y-auto bg-[#1e1e20]">

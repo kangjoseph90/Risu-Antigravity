@@ -57,6 +57,7 @@
     </div>
 
     <div class="flex items-center gap-2 sm:gap-3 w-full sm:w-auto justify-end">
+        <button class="px-3 py-2 text-sm text-zinc-300 hover:text-white hover:bg-zinc-700/50 rounded-lg" on:click={() => dispatch("accounts")}>Accounts</button>
         <!-- Backup Menu -->
         <div class="relative">
             <button
@@ -161,6 +162,10 @@
                     >
                         Import from File
                     </button>
+                    <button
+                        class="w-full text-left px-4 py-2.5 text-sm text-zinc-300 hover:bg-blue-600 hover:text-white transition-colors flex items-center gap-2"
+                        on:click={() => { dispatch("importText"); showRestoreDropdown = false; }}
+                    >Paste Backup JSON</button>
                 </div>
             {/if}
             <input
@@ -188,11 +193,13 @@
                         class="text-sm font-medium text-zinc-300 group-hover:text-white transition-colors hidden sm:block"
                         >{userProfile.name}</span
                     >
-                    <img
-                        src={userProfile.picture}
-                        alt="Profile"
-                        class="w-8 h-8 rounded-full ring-2 ring-zinc-700 group-hover:ring-blue-500/50 transition-all"
-                    />
+                    {#if userProfile.picture}
+                        <img src={userProfile.picture} alt="Profile" class="w-8 h-8 rounded-full ring-2 ring-zinc-700 group-hover:ring-blue-500/50" />
+                    {:else}
+                        <span aria-label="Profile" class="w-8 h-8 rounded-full bg-blue-500/20 text-blue-200 inline-flex items-center justify-center text-sm font-semibold">
+                            {(userProfile.name || userProfile.email || 'G').charAt(0).toUpperCase()}
+                        </span>
+                    {/if}
                 </button>
 
                 {#if showProfileDropdown}

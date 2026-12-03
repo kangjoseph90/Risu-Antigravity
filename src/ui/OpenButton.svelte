@@ -1,9 +1,11 @@
 <script lang="ts">
+    import { ModelManager } from "../model";
     import Modal from "./Modal.svelte";
 
     export let id: string;
 
-    function onClick(): void {
+    async function onClick(): Promise<void> {
+        await ModelManager.init();
         const container = document.createElement("div");
         container.id = "risu-antigravity-container";
         document.body.appendChild(container);

@@ -8,7 +8,8 @@ import { UI } from './ui';
 
 /* Plugin Entry */
 
-ModelManager.init();
+async function initialize() {
+await ModelManager.init();
 
 RisuAPI.addProvider('[Google] Antigravity', handleRequest, { tokenizer: 'gemma' });
 
@@ -19,3 +20,6 @@ RisuAPI.onUnload(() => {
     ui.destroy();
 })
 
+
+}
+void initialize().catch(() => console.error("Antigravity initialization failed."));
