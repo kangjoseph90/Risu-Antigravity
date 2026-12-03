@@ -4,6 +4,7 @@ import { RisuAPI } from '../src/api';
 import { ModelManager } from '../src/model';
 import { BackupManager } from '../src/shared/backup';
 import { MODEL_CONFIG, QUICK_BACKUP } from '../src/plugin';
+import { AccountManager, accountsFromBackup } from '../src/accounts';
 import { migrateModelSettings } from '../src/model/config';
 import { RequestType } from '../src/shared/types';
 import { registerProviders } from '../src/chat/providers';
@@ -91,11 +92,12 @@ test('v1 backup JSON imports through async arguments and quick backups never rec
     } };
     ModelManager.setConfig(RequestType.Chat, { model_id: 'gemini-4-argon', reasoning_level: 'high', parameters: {} });
     assert.equal(await BackupManager.importBackupFromText(JSON.stringify(backup)), true);
-    assert.equal(await RisuAPI.getArg('is_logged_in'), 1);
+    assert.equal((await AccountManager.read()).accounts[0].accessToken, 'test-only');
     assert.equal(ModelManager.getConfig(RequestType.Chat).reasoning_level, 'low');
     assert.equal(await BackupManager.backup(), true);
     const saved = JSON.parse(String(values.get(QUICK_BACKUP)));
-    assert.equal(saved.data.access_token, 'test-only');
+    assert.equal(JSON.parse(saved.data.accounts).accounts[0].accessToken, 'test-only');
+    assert.equal('access_token' in saved.data, false);
     assert.equal(QUICK_BACKUP in saved.data, false);
     assert.equal(await RisuAPI.getArg('constructor'), undefined);
     await RisuAPI.setArg('constructor', 'ignored');
@@ -121,6 +123,7 @@ test('fixed providers route v3 requests to independent tabs and read changed set
                 : Response.json(envelope);
         },
     };
+    await AccountManager.replace(accountsFromBackup(Object.fromEntries([...values].map(([k,v])=>[k,String(v)])))!);
     await ModelManager.init();
     ModelManager.setConfig(RequestType.Chat, {model_id:'gemini-4-argon',reasoning_level:'low',parameters:{temperature:0,use_stream:false,frequency_penalty:0.7,presence_penalty:0.8}});
     ModelManager.setConfig(RequestType.Memory, {model_id:'gemini-3.8-flash',reasoning_level:'low',parameters:{temperature:0.7,use_stream:true}});
@@ -177,6 +180,7 @@ test('Carbon levels persist and inaccessible normal/SSE requests return the upst
             return Response.json({error:{status:'NOT_FOUND',message:'Requested entity was not found.'}}, {status:404});
         },
     };
+    await AccountManager.replace(accountsFromBackup(Object.fromEntries([...values].map(([k,v])=>[k,String(v)])))!);
     await ModelManager.init();
     await registerProviders();
     for (const level of ['low','medium','high'] as const) {
@@ -215,6 +219,7 @@ test('Neon routes all four persisted levels through normal/SSE with saved and ho
                 : Response.json(envelope);
         },
     };
+    await AccountManager.replace(accountsFromBackup(Object.fromEntries([...values].map(([k,v])=>[k,String(v)])))!);
     await ModelManager.init();
     await registerProviders();
     for (const level of ['low','medium','high','xhigh'] as const) {

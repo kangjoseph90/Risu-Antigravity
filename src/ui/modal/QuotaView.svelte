@@ -2,8 +2,10 @@
     import { onMount, createEventDispatcher } from "svelte";
     import { AntigravityManager } from "../../antigravity";
     import { Logger } from "../../shared/logger";
-    import { RisuAPI } from "../../api";
-    import { CREDIT_OVERAGE } from "../../plugin";
+    import { AccountManager } from "../../accounts";
+
+    export let accountId: string;
+    export let accountLabel = "";
 
     const dispatch = createEventDispatcher();
 
@@ -25,10 +27,17 @@
     let isLoading = true;
     let error = "";
     let isOverageEnabled = false;
+    let overageBusy = false;
 
     async function toggleOverage() {
-        isOverageEnabled = !isOverageEnabled;
-        await RisuAPI.setArg(CREDIT_OVERAGE, isOverageEnabled ? 1 : 0);
+        if (overageBusy || isLoading) return;
+        overageBusy = true;
+        const next = !isOverageEnabled;
+        try {
+            await AccountManager.update(accountId, { creditOverage: next });
+            isOverageEnabled = next;
+        } catch { error = 'Could not update credit overage for this account.'; }
+        finally { overageBusy = false; }
     }
 
     function formatResetTime(isoTime: string): string {
@@ -83,8 +92,8 @@
 
         try {
             const [quotaRes, accountRes] = await Promise.all([
-                AntigravityManager.fetchUserQuotaSummary(),
-                AntigravityManager.loadAccountData(),
+                AntigravityManager.fetchUserQuotaSummary(accountId),
+                AntigravityManager.loadAccountData(accountId),
             ]);
 
             // Parse credits
@@ -123,8 +132,10 @@
     });
 
     async function initialize() {
-        isOverageEnabled = await RisuAPI.getArg(CREDIT_OVERAGE) === 1;
-        await loadQuotaData();
+        try {
+            isOverageEnabled = (await AccountManager.require(accountId)).creditOverage;
+            await loadQuotaData();
+        } catch { error = 'Account no longer available.'; isLoading = false; }
     }
 </script>
 
@@ -148,7 +159,7 @@
                         d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
                 </svg>
             </div>
-            <h3 class="text-lg font-semibold text-zinc-100">Usage & Quota</h3>
+            <div><h3 class="text-lg font-semibold text-zinc-100">Usage & Quota</h3><p class="text-xs text-zinc-400 break-all">{accountLabel}</p></div>
         </div>
         <button
             class="flex items-center gap-2 px-3 py-1.5 text-sm text-zinc-400 hover:text-white bg-zinc-800 hover:bg-zinc-700 rounded-lg transition-all border border-zinc-700 {isLoading ? 'opacity-50 pointer-events-none' : ''}"
@@ -208,6 +219,7 @@
         </div>
         <button
             id="overage-toggle"
+            disabled={overageBusy || isLoading}
             class="relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500/50 {isOverageEnabled ? 'bg-blue-600' : 'bg-zinc-700'}"
             on:click={toggleOverage}
             title="Toggle credit overage"

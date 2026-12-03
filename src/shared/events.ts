@@ -40,6 +40,7 @@ export const eventEmitter = new EventEmitter();
 
 // Event types
 export enum AppEvent {
+    ACCOUNTS_CHANGED = 'accounts:changed',
     USER_LOGOUT = 'user:logout',
     BACKUP_RESTORE = 'backup:restore',
 }

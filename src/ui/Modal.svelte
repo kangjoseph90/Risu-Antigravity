@@ -1,11 +1,12 @@
 <script lang="ts">
     import { onMount, onDestroy } from "svelte";
     import { AuthManager } from "../auth";
-    import { AntigravityManager } from "../antigravity";
     import { ModelManager } from "../model";
     import { RequestType, REQUEST_TYPES, type ConfiguredRequestType, type ModelParameters, type ReasoningLevel } from "../shared/types";
     import { BackupManager } from "../shared/backup";
-    import { Logger } from "../shared/logger";
+    import { AccountManager } from "../accounts";
+    import { eventEmitter, AppEvent } from "../shared/events";
+    import AccountsView from "./modal/AccountsView.svelte";
     import { alert, confirm, prompt } from "./popup";
 
     import ModalHeader from "./modal/ModalHeader.svelte";
@@ -23,7 +24,13 @@
     let optOut = false;
 
     let activeTab: ConfiguredRequestType = RequestType.Chat;
-    let activeView: "settings" | "quota" = "settings";
+    let activeView: "settings" | "quota" | "accounts" = "settings";
+    let quotaAccountId = "";
+    let quotaAccountLabel = "";
+    let quotaBack: "settings" | "accounts" = "settings";
+    let accountError = "";
+    let statusVersion = 0;
+    let alive = true;
 
     // Local state for the current tab's config to bind to inputs
     let currentModelId = "";
@@ -31,56 +38,57 @@
     let currentParams: ModelParameters = {};
     let modalHeader: ModalHeader;
 
-    onMount(async () => {
+    const accountsChanged = () => { void checkLoginStatus(); };
+    onMount(() => {
         loadModelConfig(activeTab);
-        await checkLoginStatus();
+        eventEmitter.on(AppEvent.ACCOUNTS_CHANGED, accountsChanged);
+        void checkLoginStatus();
+    });
+    onDestroy(() => {
+        alive = false;
+        eventEmitter.off(AppEvent.ACCOUNTS_CHANGED, accountsChanged);
+        saveCurrentConfig();
     });
 
-    onDestroy(() => { saveCurrentConfig(); });
-
     async function checkLoginStatus() {
-        isLoggedIn = await AuthManager.isLoggedIn();
-        if (isLoggedIn) {
-            try {
-                userProfile = await AuthManager.fetchUserProfile();
-
-                // Initialize Antigravity to get project ID and tier
-                try {
-                    await AntigravityManager.ensureInitialized();
-                    const antigravityInfo = AntigravityManager.getCachedInfo();
-                    projectId = antigravityInfo.projectId || "";
-                    serviceTier = antigravityInfo.serviceTier || "";
-                    optOut = antigravityInfo.optOut || false;
-                } catch (e) {
-                    Logger.error("Failed to initialize Antigravity:", e);
-                }
-            } catch (e) {
-                Logger.error("Error checking login status:", e);
-                isLoggedIn = false;
-            }
-        }
+        const version = ++statusVersion;
+        try {
+            const state = await AccountManager.list();
+            if (!alive || version !== statusVersion) return;
+            const account = state.accounts.find(item => item.id === state.activeAccountId);
+            isLoggedIn = !!account;
+            userProfile = account ? { name: account.name || account.email || 'Google account', email: account.email, picture: account.picture } : null;
+            projectId = account?.projectId || '';
+            serviceTier = account?.serviceTier || '';
+            optOut = account?.optOut || false;
+            accountError = '';
+        } catch { accountError = 'Could not load accounts. Import a valid settings backup.'; }
     }
 
     async function handleLogin() {
         try {
             await AuthManager.login();
             await checkLoginStatus();
+            activeView = "accounts";
         } catch (e) {
-            Logger.error("Login failed:", e);
+            await alert(e instanceof Error ? e.message : "Login failed.");
         }
     }
 
     async function handleLogout() {
-        await AuthManager.logout();
-        isLoggedIn = false;
-        userProfile = null;
-        projectId = "";
-        serviceTier = "";
-        activeView = "settings";
+        if (!await confirm("Remove the active account from the plugin?")) return;
+        try { await AuthManager.logout(); await checkLoginStatus(); activeView = "accounts"; }
+        catch { await alert("Could not remove the account."); }
     }
 
-    function handleQuota() {
-        activeView = "quota";
+    async function handleQuota(event?: CustomEvent<string>) {
+        try {
+            const account = await AccountManager.require(event?.detail || undefined);
+            quotaAccountId = account.id;
+            quotaAccountLabel = account.email || account.name;
+            quotaBack = activeView === "accounts" ? "accounts" : "settings";
+            activeView = "quota";
+        } catch { await alert("Select an account first."); }
     }
 
     function loadModelConfig(type: ConfiguredRequestType) {
@@ -185,7 +193,8 @@
             on:close={onClose}
             on:login={handleLogin}
             on:logout={handleLogout}
-            on:quota={handleQuota}
+            on:quota={() => handleQuota()}
+            on:accounts={() => activeView = "accounts"}
             on:quickBackup={handleQuickBackup}
             on:quickRestore={handleQuickRestore}
             on:export={handleExport}
@@ -193,12 +202,17 @@
             on:importText={handleImportText}
         />
 
+        {#if accountError}<p role="alert" class="p-3 text-sm text-red-400">{accountError}</p>{/if}
         <!-- Body -->
         <div class="flex flex-col md:flex-row flex-1 overflow-hidden">
-            {#if activeView === "quota"}
+            {#if activeView === "accounts"}
+                <div class="flex-1 overflow-y-auto bg-[#1e1e20]">
+                    <AccountsView on:back={() => activeView = "settings"} on:quota={handleQuota} />
+                </div>
+            {:else if activeView === "quota"}
                 <!-- Quota View (full width, no sidebar) -->
                 <div class="flex-1 overflow-y-auto bg-[#1e1e20]">
-                    <QuotaView on:back={() => activeView = "settings"} />
+                    {#key quotaAccountId}<QuotaView accountId={quotaAccountId} accountLabel={quotaAccountLabel} on:back={() => activeView = quotaBack} />{/key}
                 </div>
             {:else}
                 <RequestTypeSidebar requestTypes={[...REQUEST_TYPES]} {activeTab} on:tabChange={handleTabChange} />

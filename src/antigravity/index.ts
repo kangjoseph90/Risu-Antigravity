@@ -1,256 +1,112 @@
 import { AuthManager } from '../auth';
+import { AccountManager } from '../accounts';
 import { RisuAPI } from '../api';
 import type { NativeFetchArgs, GlobalFetchArgs, GlobalFetchResult } from '../api';
-import { PROJECT_ID, SERVICE_TIER, OPT_OUT, CREDIT_OVERAGE } from '../plugin';
-import { Logger } from '../shared/logger';
-import { eventEmitter, AppEvent } from '../shared/events';
 import { CLI_USER_AGENT, getGenerationUserAgent } from './client';
-
 const ANTIGRAVITY_ENDPOINT = 'https://daily-cloudcode-pa.googleapis.com/v1internal';
 
+const metadata = { ide_type: 'ANTIGRAVITY', ide_version: '2.5.5', ide_name: 'antigravity' };
+
 export class AntigravityManager {
-    private static projectId: string | undefined;
-    private static serviceTier: string | undefined;
-    private static optOut: boolean | undefined;
+    private static initializations = new Map<string, Promise<string>>();
 
-    static {
-        eventEmitter.on(AppEvent.USER_LOGOUT, () => this.clearCache());
-        eventEmitter.on(AppEvent.BACKUP_RESTORE, () => this.clearCache());
+    static async ensureInitialized(accountId?: string): Promise<string> {
+        const account = await AccountManager.require(accountId);
+        if (account.projectId) return account.projectId;
+        const pending = this.initializations.get(account.id);
+        if (pending) return pending;
+        const operation = this.initializeUser(account.id);
+        this.initializations.set(account.id, operation);
+        try { return await operation; }
+        finally { if (this.initializations.get(account.id) === operation) this.initializations.delete(account.id); }
     }
 
-    /**
-     * Ensures the user is initialized for Antigravity.
-     * Returns the Project ID.
-     */
-    static async ensureInitialized(): Promise<string> {
-        // 1. Check memory cache
-        if (this.projectId) {
-            // Ensure other fields are loaded from storage if missing in memory
-            if (!this.serviceTier) this.serviceTier = (await RisuAPI.getArg(SERVICE_TIER)) as string;
-            if (this.optOut === undefined) this.optOut = ((await RisuAPI.getArg(OPT_OUT)) as number) === 1;
-            return this.projectId;
-        }
-
-        // 2. Check persistent storage
-        const storedProjectId = (await RisuAPI.getArg(PROJECT_ID)) as string;
-        if (storedProjectId) {
-            this.projectId = storedProjectId;
-            this.serviceTier = (await RisuAPI.getArg(SERVICE_TIER)) as string;
-            this.optOut = ((await RisuAPI.getArg(OPT_OUT)) as number) === 1;
-
-            // Even if we have project ID, we might want to check opt-out status if not set
-            if (!this.optOut) {
-                // Run in background to not block
-                this.optOutDataCollection().catch((e) => Logger.error(e));
+    private static async initializeUser(accountId: string): Promise<string> {
+        const data = await this.loadAccountData(accountId);
+        let projectId = typeof data.cloudaicompanionProject === 'string' ? data.cloudaicompanionProject : data.cloudaicompanionProject?.id;
+        let serviceTier = data.paidTier?.name || data.currentTier?.name || data.currentTier?.id || '';
+        if (!projectId) {
+            const tier = data.allowedTiers?.find((item: any) => item.isDefault);
+            if (!tier?.id) throw new Error('No Antigravity project is available for this account.');
+            // Bound onboarding; an incomplete operation must not hang a chat forever.
+            for (let attempt = 0; attempt < 15 && !projectId; attempt++) {
+                const operation = await this.fetchAntigravity('onboardUser', { tier_id: tier.id, metadata }, accountId);
+                if (operation.done) projectId = operation.response?.cloudaicompanionProject?.id;
+                else await new Promise(resolve => setTimeout(resolve, 2000));
             }
-            return storedProjectId;
+            serviceTier ||= tier.name || tier.id;
         }
-
-
-        // 3. Initialize via API
-        await this.initializeUser();
-
-        if (!this.projectId) {
-            throw new Error("Failed to initialize Antigravity project ID.");
+        if (!projectId) throw new Error('Antigravity account initialization did not finish. Please try again.');
+        await AccountManager.update(accountId, { projectId, serviceTier });
+        const account = await AccountManager.require(accountId);
+        if (!account.optOut) {
+            try {
+                await this.fetchAntigravity('setUserSettings', { user_settings: {} }, accountId);
+                await AccountManager.update(accountId, { optOut: true });
+            } catch { /* Account initialization can succeed even when this settings request fails. */ }
         }
-        return this.projectId;
+        return projectId;
     }
 
-    private static async initializeUser(): Promise<void> {
-        // 1. loadCodeAssist to get status
-        const loadData = await this.fetchAntigravity('loadCodeAssist', {
-            metadata: {
-                ide_type: 'ANTIGRAVITY',
-                ide_version: '2.5.5',
-                ide_name: 'antigravity',
-            }
+    static async fetchAvailableModels(accountId?: string): Promise<any> {
+        const account = await AccountManager.require(accountId);
+        const projectId = await this.ensureInitialized(account.id);
+        return this.fetchAntigravity('fetchAvailableModels', { project: projectId }, account.id);
+    }
+
+    static async loadAccountData(accountId?: string): Promise<any> {
+        const account = await AccountManager.require(accountId);
+        const data = await this.fetchAntigravity('loadCodeAssist', { metadata }, account.id);
+        const serviceTier = data.paidTier?.name || data.currentTier?.name || data.currentTier?.id;
+        if (serviceTier && serviceTier !== account.serviceTier) await AccountManager.update(account.id, { serviceTier });
+        return data;
+    }
+
+    static async fetchUserQuotaSummary(accountId?: string): Promise<any> {
+        const account = await AccountManager.require(accountId);
+        const projectId = await this.ensureInitialized(account.id);
+        return this.fetchAntigravity('retrieveUserQuotaSummary', { project: projectId }, account.id, CLI_USER_AGENT);
+    }
+
+    private static async fetchAntigravity(path: string, body: any, accountId: string,
+        userAgent = 'antigravity/2.5.5 windows/amd64 google-api-nodejs-client/10.3.0'): Promise<any> {
+        const token = await AuthManager.getAccessToken(accountId);
+        const response = await RisuAPI.risuFetch(`${ANTIGRAVITY_ENDPOINT}:${path}`, {
+            method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json',
+                'User-Agent': userAgent, 'x-goog-api-client': 'gl-node/22.21.1' }, body,
         });
-
-        let pid = loadData.cloudaicompanionProject;
-        let tierId = loadData.paidTier?.name;
-
-        // 2. Onboarding if needed (if currentTier is missing)
-        if (!loadData.paidTier) {
-            Logger.log('User not onboarded. Starting onboarding...');
-            const defaultTier = loadData.allowedTiers?.find((t: any) => t.isDefault);
-            tierId = defaultTier?.id || 'free-tier';
-
-            const onboardReq = {
-                tier_id: tierId,
-                metadata: {
-                    ide_type: 'ANTIGRAVITY',
-                    ide_version: '2.5.5',
-                    ide_name: 'antigravity',
-                },
-            };
-
-            // Polling for LRO completion
-            let onboarded = false;
-            while (!onboarded) {
-                const lro = await this.fetchAntigravity('onboardUser', onboardReq);
-                if (lro.done) {
-                    onboarded = true;
-                    pid = lro.response?.cloudaicompanionProject?.id;
-                } else {
-                    await new Promise(resolve => setTimeout(resolve, 2000)); // Wait 2s
-                }
-            }
-        }
-
-        // Save Project ID and Tier
-        if (pid) {
-            this.projectId = pid;
-            await RisuAPI.setArg(PROJECT_ID, pid);
-        }
-        if (tierId) {
-            this.serviceTier = tierId;
-            await RisuAPI.setArg(SERVICE_TIER, tierId);
-        }
-
-        // 3. Check & Update Settings (Opt-out)
-        await this.optOutDataCollection();
+        if (!response.ok) throw new Error(`Antigravity API error (HTTP ${response.status}).`);
+        return response.data;
     }
 
-    private static async optOutDataCollection(): Promise<void> {
-        try {
-            Logger.log('Opting out...');
-            await this.fetchAntigravity('setUserSettings', {
-                user_settings: {}
-            });
-            // Mark as opted out in our storage
-            this.optOut = true;
-            await RisuAPI.setArg(OPT_OUT, 1);
-        } catch (e) {
-            Logger.warn('Failed to update data collection settings:', e);
-        }
+    /** Capture identity once, before token refresh or project initialization can yield to a manual switch. */
+    private static async requestContext(accountId?: string) {
+        const account = await AccountManager.require(accountId);
+        const projectId = await this.ensureInitialized(account.id);
+        const token = await AuthManager.getAccessToken(account.id);
+        return { projectId, token, creditOverage: account.creditOverage };
     }
 
-    static getCachedInfo() {
-        return {
-            projectId: this.projectId,
-            serviceTier: this.serviceTier,
-            optOut: this.optOut
-        };
-    }
-
-    static clearCache(): void {
-        this.projectId = undefined;
-        this.serviceTier = undefined;
-        this.optOut = undefined;
-    }
-
-    static async loadAccountData(): Promise<any> {
-        return this.fetchAntigravity('loadCodeAssist', {
-            metadata: {
-                ide_type: 'ANTIGRAVITY',
-                ide_version: '2.5.5',
-                ide_name: 'antigravity',
-            }
-        });
-    }
-
-    static async fetchUserQuotaSummary(): Promise<any> {
-        const projectId = await this.ensureInitialized();
-        const token = await AuthManager.getAccessToken();
-        const headers = {
-            'Authorization': `Bearer ${token}`,
-            'Content-Type': 'application/json',
-            // The legacy IDE client omits the separate Pro Argon quota group.
-            'User-Agent': CLI_USER_AGENT,
-        };
-        const url = `${ANTIGRAVITY_ENDPOINT}:retrieveUserQuotaSummary`;
-        const res = await RisuAPI.risuFetch(url, {
-            method: 'POST',
-            headers,
-            body: { project: projectId },
-        });
-        if (!res.ok) {
-            throw new Error(`Antigravity API Error (${res.status}): ${typeof res.data === 'string' ? res.data : JSON.stringify(res.data)}`);
-        }
-        return res.data;
-    }
-
-    // Helper for fetch with Auth (node-style headers for account management)
-    private static async fetchAntigravity(path: string, body: any, method: string = 'POST'): Promise<any> {
-        const token = await AuthManager.getAccessToken();
-        const headers = {
-            'Authorization': `Bearer ${token}`,
-            'Content-Type': 'application/json',
-            'User-Agent': 'antigravity/2.5.5 windows/amd64 google-api-nodejs-client/10.3.0',
-            'x-goog-api-client': 'gl-node/22.21.1',
-        };
-
-        const url = `${ANTIGRAVITY_ENDPOINT}:${path}`;
-        const res = await RisuAPI.risuFetch(url, {
-            method: method as any,
-            headers,
-            body: body
-        });
-        if (!res.ok) {
-            throw new Error(`Antigravity API Error (${res.status}): ${typeof res.data === 'string' ? res.data : JSON.stringify(res.data)}`);
-        }
-        return res.data;
-    }
-
-    static async nativeFetchAntigravity(path: string, args: NativeFetchArgs): Promise<Response> {
-        const token = await AuthManager.getAccessToken();
-        const headers = { ...args.headers };
-        headers['Authorization'] = `Bearer ${token}`;
-        headers['User-Agent'] = getGenerationUserAgent(undefined);
-
-        let body = args.body;
-
-        const projectId = await this.ensureInitialized();
-        if (typeof body === 'string') {
-            const parsed = JSON.parse(body);
-            headers['User-Agent'] = getGenerationUserAgent(parsed.model);
-            parsed.project = projectId;
-
-            // Inject enabledCreditTypes if credit overage is enabled
-            const isOverageEnabled = (await RisuAPI.getArg(CREDIT_OVERAGE)) === 1;
-            if (isOverageEnabled) {
-                parsed.enabledCreditTypes = ["GOOGLE_ONE_AI"];
-            }
-
-            body = JSON.stringify(parsed);
-        } else {
-            Logger.warn('Cannot inject project ID into non-string body');
-        }
-
-        const url = `${ANTIGRAVITY_ENDPOINT}:${path}`;
-        return await RisuAPI.nativeFetch(url, {
+    static async nativeFetchAntigravity(path: string, args: NativeFetchArgs, accountId?: string): Promise<Response> {
+        const context = await this.requestContext(accountId);
+        const body = typeof args.body === 'string' ? JSON.parse(args.body) : undefined;
+        if (!body || typeof body !== 'object') throw new Error('Invalid Antigravity request body.');
+        return RisuAPI.nativeFetch(`${ANTIGRAVITY_ENDPOINT}:${path}`, {
             ...args,
-            body,
-            headers
+            headers: { ...args.headers, Authorization: `Bearer ${context.token}`, 'User-Agent': getGenerationUserAgent(body.model) },
+            body: JSON.stringify({ ...body, project: context.projectId,
+                ...(context.creditOverage ? { enabledCreditTypes: ['GOOGLE_ONE_AI'] } : {}) }),
         });
     }
 
-    static async risuFetchAntigravity(path: string, args: GlobalFetchArgs = {}): Promise<GlobalFetchResult> {
-        const token = await AuthManager.getAccessToken();
-        const headers = { ...args.headers };
-        headers['Authorization'] = `Bearer ${token}`;
-        headers['User-Agent'] = getGenerationUserAgent(args.body?.model);
-
-        let body = args.body;
-
-        const projectId = await this.ensureInitialized();
-        if (typeof body === 'object' && body !== null) {
-            // Inject enabledCreditTypes if credit overage is enabled
-            const isOverageEnabled = (await RisuAPI.getArg(CREDIT_OVERAGE)) === 1;
-            body = {
-                ...body,
-                project: projectId,
-                ...(isOverageEnabled ? { enabledCreditTypes: ["GOOGLE_ONE_AI"] } : {})
-            };
-        } else {
-            Logger.warn('Cannot inject project ID into non-object body');
-        }
-
-        const url = `${ANTIGRAVITY_ENDPOINT}:${path}`;
-        return await RisuAPI.risuFetch(url, {
+    static async risuFetchAntigravity(path: string, args: GlobalFetchArgs = {}, accountId?: string): Promise<GlobalFetchResult> {
+        const context = await this.requestContext(accountId);
+        if (!args.body || typeof args.body !== 'object') throw new Error('Invalid Antigravity request body.');
+        return RisuAPI.risuFetch(`${ANTIGRAVITY_ENDPOINT}:${path}`, {
             ...args,
-            body,
-            headers
+            headers: { ...args.headers, Authorization: `Bearer ${context.token}`, 'User-Agent': getGenerationUserAgent(args.body.model) },
+            body: { ...args.body, project: context.projectId,
+                ...(context.creditOverage ? { enabledCreditTypes: ['GOOGLE_ONE_AI'] } : {}) },
         });
     }
 }

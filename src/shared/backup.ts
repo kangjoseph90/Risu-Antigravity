@@ -1,9 +1,13 @@
-import { getAllArgNames, RISU_ARGS, QUICK_BACKUP } from "../plugin";
+import { getAllArgNames, RISU_ARGS, QUICK_BACKUP, ACCOUNTS } from "../plugin";
 import { Logger } from "./logger";
 import { RisuAPI } from "../api";
 import { ModelManager } from "../model"
 import { downloadFile, readFileAsText } from "../shared/util";
 import { AppEvent, eventEmitter } from "./events";
+
+import { AccountManager, accountsFromBackup } from '../accounts';
+
+const legacyAccountArgs = new Set(['is_logged_in', 'access_token', 'access_token_expires', 'refresh_token', 'project_id', 'service_tier', 'opt_out', 'credit_overage']);
 
 interface BackupData {
     version: string;
@@ -82,7 +86,7 @@ export class BackupManager {
             await this.applyData(backupData);
             return true;
         } catch (e) {
-            Logger.error('Import failed:', e);
+            Logger.error('Import failed: invalid or unavailable settings.');
             return false;
         }
     }
@@ -96,7 +100,8 @@ export class BackupManager {
         };
 
         // 등록된 모든 arg 데이터 수집 (자동)
-        const argNames = getAllArgNames();
+        const argNames = getAllArgNames().filter(name => !legacyAccountArgs.has(name));
+        await AccountManager.flush();
         for (const argName of argNames) {
             const value = (await RisuAPI.getArg(argName));
             if (value !== undefined) {
@@ -108,9 +113,13 @@ export class BackupManager {
 
     private static async applyData(backupData: BackupData): Promise<void> {
         await ModelManager.flush();
-        // 복구된 데이터를 RisuAPI에 설정 (자동)
+        if (!backupData || backupData.version !== this.VERSION || !backupData.data || typeof backupData.data !== 'object' || Array.isArray(backupData.data)
+            || Object.values(backupData.data).some(value => typeof value !== 'string')) throw new Error('Invalid backup settings.');
+        // Validate all account data before writing any settings. Never migrate on startup or ordinary reads.
+        const accounts = accountsFromBackup(backupData.data);
+        if (accounts) await AccountManager.replace(accounts);
         for (const [argName, value] of Object.entries(backupData.data)) {
-            if (this.isValidArgName(argName)) {
+            if (this.isValidArgName(argName) && argName !== ACCOUNTS && !legacyAccountArgs.has(argName)) {
                 await RisuAPI.setArg(argName, value);
             }
         }

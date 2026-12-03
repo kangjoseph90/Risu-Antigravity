@@ -14,6 +14,7 @@ export {
     MODEL_CONFIG,
     CREDIT_OVERAGE,
     QUICK_BACKUP,
+    ACCOUNTS,
 };
 
 enum RisuArgType {
@@ -41,6 +42,7 @@ const OPT_OUT = 'opt_out'
 const MODEL_CONFIG = 'model_config'
 const CREDIT_OVERAGE = 'credit_overage'
 const QUICK_BACKUP = 'quick_backup'
+const ACCOUNTS = 'accounts'
 
 // Plugin Arguments Definition
 const RISU_ARGS: RisuArgs = {
@@ -54,6 +56,7 @@ const RISU_ARGS: RisuArgs = {
     [MODEL_CONFIG]: RisuArgType.String,
     [CREDIT_OVERAGE]: RisuArgType.Int,
     [QUICK_BACKUP]: RisuArgType.String,
+    [ACCOUNTS]: RisuArgType.String,
 }
 
 

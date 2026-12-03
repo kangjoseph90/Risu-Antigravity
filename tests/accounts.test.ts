@@ -1,0 +1,216 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import type { Account } from '../src/accounts';
+
+// Exercise the same account contract through each branch's actual host adapter.
+let values = new Map<string, string | number>();
+let fetchMock: (url: string, args: any) => Promise<Response> = async () => Response.json({});
+const host = globalThis as any;
+const keyName = (key: string) => key.split('::').at(-1)!;
+Object.assign(host, {
+    getArg: (key: string) => values.get(keyName(key)),
+    setArg: (key: string, value: string | number) => { values.set(keyName(key), value); },
+    nativeFetch: (url: string, args: any) => fetchMock(url, args),
+    risuFetch: async (url: string, args: any) => {
+        const response = await fetchMock(url, { ...args, body: JSON.stringify(args.body) });
+        return { ok: response.ok, status: response.status, data: await response.json(), headers: {} };
+    },
+});
+for (const name of ['getChar','setChar','addProvider','addRisuScriptHandler','removeRisuScriptHandler','addRisuReplacer','removeRisuReplacer','onUnload']) host[name] = () => {};
+host.risuai = {
+    getArgument: async (key: string) => values.get(key),
+    setArgument: async (key: string, value: string | number) => { values.set(key, value); },
+    nativeFetch: (url: string, args: any) => fetchMock(url, args),
+};
+const { AccountManager, accountsFromBackup, parseAccountState } = await import('../src/accounts');
+const { AuthManager } = await import('../src/auth');
+const { AntigravityManager } = await import('../src/antigravity');
+const { BackupManager } = await import('../src/shared/backup');
+const { ModelManager } = await import('../src/model');
+
+const account = (id: string, overrides: Partial<Account> = {}): Account => ({
+    id, googleId: id, email: `${id}@example.test`, name: id.toUpperCase(), picture: '', accessToken: `access-${id}`,
+    refreshToken: `refresh-${id}`, expiresAt: '2035-01-01T00:00:00Z', projectId: `project-${id}`, serviceTier: 'Pro',
+    optOut: true, creditOverage: false, ...overrides,
+});
+async function setup(accounts = [account('a'), account('b')], activeAccountId: string | null = accounts[0]?.id ?? null) {
+    await AccountManager.flush();
+    values = new Map();
+    await AccountManager.replace({ version: 1, accounts, activeAccountId });
+}
+function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>(done => { resolve = done; });
+    return { promise, resolve };
+}
+
+test('old flat args are ignored on ordinary reads and migrate only through explicit settings import', async () => {
+    await setup([]);
+    values.delete('accounts');
+    const old = {is_logged_in:'1',access_token:'legacy-access',refresh_token:'legacy-refresh',access_token_expires:'2035-01-01T00:00:00Z',
+        project_id:'legacy-project',service_tier:'Pro',opt_out:'1',credit_overage:'1'};
+    for (const [key,value] of Object.entries(old)) values.set(key,value);
+    assert.equal(await AuthManager.isLoggedIn(), false);
+    assert.deepEqual((await AccountManager.read()).accounts, []);
+    assert.equal(values.has('accounts'), false);
+    assert.equal(await BackupManager.importBackupFromText(JSON.stringify({version:'1.0',data:old})), true);
+    const state = await AccountManager.read();
+    assert.equal(state.accounts.length, 1);
+    assert.equal(state.accounts[0].projectId, 'legacy-project');
+    assert.equal(state.accounts[0].refreshToken, 'legacy-refresh');
+    assert.equal(state.accounts[0].creditOverage, true);
+    assert.equal(state.activeAccountId, state.accounts[0].id);
+    assert.equal(await AuthManager.isLoggedIn(), true);
+});
+
+test('manual selection, deduplicated sign-in, removal and reload preserve independent identities', async () => {
+    await setup();
+    await AccountManager.activate('b');
+    assert.equal((await AccountManager.require()).accessToken, 'access-b');
+    await AccountManager.add(account('new-b', {googleId:'b',email:'B@example.test',accessToken:'new-access',refreshToken:''}));
+    let state = await AccountManager.read();
+    assert.equal(state.accounts.length, 2);
+    assert.equal(state.activeAccountId, 'b');
+    assert.equal(state.accounts[1].refreshToken, 'refresh-b');
+    const summary = await AccountManager.list();
+    assert.equal('accessToken' in summary.accounts[0], false);
+    await AccountManager.remove('a');
+    assert.equal((await AccountManager.read()).activeAccountId, 'b');
+    await AccountManager.remove('b');
+    state = await AccountManager.read();
+    assert.equal(state.activeAccountId, null);
+    await assert.rejects(AccountManager.require());
+    await assert.rejects(AccountManager.activate('removed'));
+});
+
+test('normal and SSE requests pin token, project and per-account overage across a manual switch', async () => {
+    for (const stream of [false,true]) {
+        await setup([account('a',{expiresAt:'2000-01-01',creditOverage:true}),account('b')]);
+        const started = deferred<void>(); const refreshed = deferred<Response>(); const sent: any[] = [];
+        fetchMock = async (url, args) => {
+            if (url.includes('oauth2.googleapis.com')) { started.resolve(); return refreshed.promise; }
+            sent.push({url,headers:args.headers,body:JSON.parse(args.body)});
+            return url.includes('streamGenerateContent') ? new Response('data: {"response":{"candidates":[]}}\n\n') : Response.json({response:{}});
+        };
+        const request = stream
+            ? AntigravityManager.nativeFetchAntigravity('streamGenerateContent?alt=sse',{body:JSON.stringify({model:'gemini-4-carbon-low'})})
+            : AntigravityManager.risuFetchAntigravity('generateContent',{body:{model:'gemini-4-carbon-low'}});
+        await started.promise;
+        await AccountManager.activate('b');
+        refreshed.resolve(Response.json({access_token:'new-access-a',expires_in:3600}));
+        await request;
+        assert.equal(sent[0].headers.Authorization,'Bearer new-access-a');
+        assert.equal(sent[0].body.project,'project-a');
+        assert.deepEqual(sent[0].body.enabledCreditTypes,['GOOGLE_ONE_AI']);
+        await AntigravityManager.risuFetchAntigravity('generateContent',{body:{model:'gemini-4-carbon-low'}});
+        assert.equal(sent[1].headers.Authorization,'Bearer access-b');
+        assert.equal(sent[1].body.project,'project-b');
+        assert.equal('enabledCreditTypes' in sent[1].body,false);
+        assert.equal((await AccountManager.require('a')).accessToken,'new-access-a');
+        assert.equal((await AccountManager.require('b')).accessToken,'access-b');
+    }
+});
+
+test('concurrent refreshes are coalesced per account and removed accounts cannot be resurrected', async () => {
+    await setup([account('a',{expiresAt:'2000-01-01'}),account('b',{expiresAt:'2000-01-01'})]);
+    const gate = deferred<Response>(); const started = deferred<void>(); let count=0;
+    fetchMock = async (_url,args) => {
+        count++;
+        if (new URLSearchParams(args.body).get('refresh_token')==='refresh-a') { started.resolve(); return gate.promise; }
+        return Response.json({access_token:'renewed-b',refresh_token:'rotated-b',expires_in:3600});
+    };
+    const one = AuthManager.getAccessToken('a');
+    await started.promise;
+    const two = AuthManager.getAccessToken('a');
+    assert.equal(await AuthManager.getAccessToken('b'),'renewed-b');
+    await AccountManager.remove('a');
+    gate.resolve(Response.json({access_token:'renewed-a',expires_in:3600}));
+    const outcomes = await Promise.allSettled([one,two]);
+    assert.ok(outcomes.every(item=>item.status==='rejected'));
+    assert.equal(count,2);
+    assert.equal((await AccountManager.read()).accounts.length,1);
+    assert.equal((await AccountManager.require('b')).refreshToken,'rotated-b');
+});
+
+test('quota for inactive accounts and concurrent project initialization use each account without switching', async () => {
+    await setup([account('a',{projectId:''}),account('b',{projectId:''})]);
+    const calls: any[]=[];
+    fetchMock=async(url,args)=>{
+        const who=args.headers.Authorization.endsWith('access-a')?'a':'b';
+        calls.push({url,who,body:JSON.parse(args.body)});
+        if(url.endsWith('loadCodeAssist'))return Response.json({cloudaicompanionProject:`fresh-${who}`,paidTier:{name:who==='a'?'Pro':'Ultra'}});
+        return Response.json({groups:[{displayName:`Quota ${who}`,buckets:[]}]});
+    };
+    const [a,b]=await Promise.all([AntigravityManager.fetchUserQuotaSummary('a'),AntigravityManager.fetchUserQuotaSummary('b')]);
+    assert.equal(a.groups[0].displayName,'Quota a');assert.equal(b.groups[0].displayName,'Quota b');
+    assert.equal((await AccountManager.read()).activeAccountId,'a');
+    for(const call of calls.filter(item=>item.url.endsWith('retrieveUserQuotaSummary')))assert.equal(call.body.project,`fresh-${call.who}`);
+    assert.equal((await AccountManager.require('b')).serviceTier,'Ultra');
+});
+
+test('failed refresh and upstream quota errors do not switch accounts or retry on another account', async () => {
+    await setup([account('a',{expiresAt:'2000-01-01'}),account('b')]);
+    let count=0;fetchMock=async()=>{count++;return Response.json({error:'expired'},{status:401});};
+    await assert.rejects(AuthManager.getAccessToken('a'),/HTTP 401/);
+    assert.equal(count,1);assert.equal((await AccountManager.read()).activeAccountId,'a');
+    await setup();
+    for(const status of [400,401,404,429]) {
+        count=0;fetchMock=async()=>{count++;return Response.json({error:'upstream'},{status});};
+        const result=await AntigravityManager.risuFetchAntigravity('generateContent',{body:{model:'gemini-4-carbon-low'}});
+        assert.equal(result.status,status);assert.equal(count,1);assert.equal((await AccountManager.read()).activeAccountId,'a');
+    }
+});
+
+test('multi-account backup round-trips across branches and malformed account imports leave settings intact', async () => {
+    await setup();
+    await AccountManager.activate('b');
+    const original=JSON.stringify(await AccountManager.read());
+    await ModelManager.init();
+    assert.equal(await BackupManager.backup(),true);
+    const backup=String(values.get('quick_backup'));
+    const exported=JSON.parse(backup);
+    assert.equal('refresh_token' in exported.data,false);
+    assert.equal('quick_backup' in exported.data,false);
+    assert.equal(await BackupManager.importBackupFromText(backup),true);
+    assert.equal(JSON.stringify(await AccountManager.read()),original);
+    for(const accounts of ['{private-malformed',JSON.stringify({version:1,activeAccountId:'missing',accounts:[]})]) {
+        assert.equal(await BackupManager.importBackupFromText(JSON.stringify({version:'1.0',data:{accounts,model_config:'bad'}})),false);
+        assert.equal(JSON.stringify(await AccountManager.read()),original);
+    }
+    assert.throws(()=>parseAccountState({version:1,activeAccountId:'a',accounts:[account('a'),account('a')]}));
+    assert.equal(accountsFromBackup({model_config:'{}'}),undefined);
+});
+
+test('adding Google accounts verifies identity, deduplicates re-login, and cancellation or bad OAuth state leaves accounts intact', async () => {
+    const { popupStore } = await import('../src/ui/popup/store');
+    const nextPrompt = () => {
+        const next = deferred<any>();
+        const unsubscribe = popupStore.subscribe(value => { if(value?.type === 'prompt') next.resolve(value); });
+        return next.promise.then(value => { unsubscribe(); return value; });
+    };
+    const callback = (dialog: any, stateOverride?: string) => {
+        const auth = new URL(dialog.message.match(/https:\/\/accounts.google.com\/o\/oauth2\/v2\/auth\?[^\"]+/)[0]);
+        assert.equal(auth.searchParams.get('prompt'),'consent select_account');
+        assert.equal(auth.searchParams.get('code_challenge_method'),'S256');
+        dialog.onConfirm(`http://localhost:3000/oauth2callback?code=fake-auth-code&state=${stateOverride ?? auth.searchParams.get('state')}`);
+    };
+    await setup([account('a')]);
+    let calls=0;
+    fetchMock=async(url)=>{
+        calls++;
+        return url.includes('oauth2.googleapis.com')
+            ? Response.json({access_token:'signed-in-b',refresh_token:'signed-in-refresh-b',expires_in:3600})
+            : Response.json({id:'b',email:'b@example.test',name:'Second account',picture:''});
+    };
+    let dialog=nextPrompt();let login=AuthManager.login();callback(await dialog);await login;
+    assert.equal((await AccountManager.read()).accounts.length,2);
+    assert.equal((await AccountManager.require()).email,'b@example.test');
+    dialog=nextPrompt();login=AuthManager.login();callback(await dialog);await login;
+    assert.equal((await AccountManager.read()).accounts.length,2);
+    const before=JSON.stringify(await AccountManager.read());
+    const beforeCalls=calls;
+    dialog=nextPrompt();login=AuthManager.login();(await dialog).onCancel();await assert.rejects(login,/cancelled/);
+    dialog=nextPrompt();login=AuthManager.login();callback(await dialog,'wrong-state');await assert.rejects(login,/callback/);
+    assert.equal(calls,beforeCalls);
+    assert.equal(JSON.stringify(await AccountManager.read()),before);
+});
