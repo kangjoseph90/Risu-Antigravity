@@ -117,7 +117,13 @@ export class BackupManager {
             || Object.values(backupData.data).some(value => typeof value !== 'string')) throw new Error('Invalid backup settings.');
         // Validate all account data before writing any settings. Never migrate on startup or ordinary reads.
         const accounts = accountsFromBackup(backupData.data);
-        if (accounts) await AccountManager.replace(accounts);
+        if (accounts) {
+            await AccountManager.replace(accounts);
+            // Retire old credential slots only during an explicit settings import/restore.
+            for (const name of legacyAccountArgs) {
+                await RisuAPI.setArg(name, ['is_logged_in', 'opt_out', 'credit_overage'].includes(name) ? 0 : '');
+            }
+        }
         for (const [argName, value] of Object.entries(backupData.data)) {
             if (this.isValidArgName(argName) && argName !== ACCOUNTS && !legacyAccountArgs.has(argName)) {
                 await RisuAPI.setArg(argName, value);

@@ -56,6 +56,9 @@ test('old flat args are ignored on ordinary reads and migrate only through expli
     assert.equal(await BackupManager.importBackupFromText(JSON.stringify({version:'1.0',data:old})), true);
     const state = await AccountManager.read();
     assert.equal(state.accounts.length, 1);
+    assert.equal(values.get('access_token'), '');
+    assert.equal(values.get('refresh_token'), '');
+    assert.equal(values.get('is_logged_in'), 0);
     assert.equal(state.accounts[0].projectId, 'legacy-project');
     assert.equal(state.accounts[0].refreshToken, 'legacy-refresh');
     assert.equal(state.accounts[0].creditOverage, true);
