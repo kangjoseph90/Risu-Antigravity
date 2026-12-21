@@ -28,7 +28,7 @@ interface RisuArgs {
 
 // Plugin Info
 const PLUGIN_TITLE = 'risu-antigravity'
-const PLUGIN_VERSION = 'v2.3.0'
+const PLUGIN_VERSION = 'v2.4.0'
 const PLUGIN_NAME = PLUGIN_TITLE
 
 // Argument Name Definitions

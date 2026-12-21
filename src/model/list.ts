@@ -20,6 +20,15 @@ export const DEFAULT_MODEL_ID = 'gemini-3.8-flash';
 export const REASONING_LEVELS: ReasoningLevel[] = ['low', 'medium', 'high', 'xhigh'];
 
 export const MODELS: Model[] = [
+  // Exact IDs confirmed by the Pro catalog and live requests with CLI 1.6.1.
+  {
+    id: 'gemini-helium', displayName: 'Gemini Helium', isLatest: true,
+    supportsPenalties: false, defaultReasoningLevel: 'high',
+    reasoningIds: {
+      low: 'gemini-helium-low', medium: 'gemini-helium-medium',
+      high: 'gemini-helium-high', xhigh: 'gemini-helium-xhigh',
+    },
+  },
   // IDs and labels confirmed by fetchAvailableModels with CLI 1.5.12.
   {
     id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', isLatest: true,

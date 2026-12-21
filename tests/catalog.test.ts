@@ -52,3 +52,16 @@ test('usage distinguishes unknown and exhausted limits, ignores disabled buckets
     assert.equal(resetLabel('bad date'),'');
     assert.throws(()=>parseQuotaGroups({}));
 });
+
+
+test('Helium exposes only exact allowed levels and keeps exhausted access visible', () => {
+    const catalog = parseModelCatalog({ models: {
+        'gemini-helium-low': {}, 'gemini-helium-medium': { disabled: true },
+        'gemini-helium-high': { quotaInfo: { remainingFraction: 0 } }, 'gemini-helium-xhigh': {},
+        'gemini-helium-tiered-high': {},
+    } });
+    assert.deepEqual(availableModels(catalog, false, '').map(model => model.id), ['gemini-helium']);
+    assert.deepEqual(availableReasoningLevels(catalog, 'gemini-helium'), ['low','high','xhigh']);
+    assert.equal(isSelectionAvailable(catalog, 'gemini-helium', 'medium'), false);
+    assert.equal(isSelectionAvailable(catalog, 'gemini-helium', 'high'), true);
+});
