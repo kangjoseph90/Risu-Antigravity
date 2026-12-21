@@ -6,7 +6,7 @@ import { getGenerationConfig } from '../src/chat/config';
 
 test('latest model list contains current families without reasoning suffixes', () => {
   assert.deepEqual(getVisibleModels(false, '').map((model) => model.id), [
-    'gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'claude-opus-5-5', 'claude-sonnet-5-5',
+    'gemini-helium', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'claude-opus-5-5', 'claude-sonnet-5-5',
   ]);
   assert.equal(getVisibleModels(true, '').length, MODELS.length);
 });
@@ -72,7 +72,7 @@ test('legacy reasoning overrides are removed without losing other parameters', (
 });
 
 test('filtered lists preserve saved legacy and unknown IDs', () => {
-  assert.equal(getVisibleModels(false, 'gemini-3.7-flash').length, 7);
+  assert.equal(getVisibleModels(false, 'gemini-3.7-flash').length, 8);
   for (const id of ['gemini-4-argon', 'gemini-3.1-pro', 'gpt-oss-120b']) {
     assert.ok(!getVisibleModels(false, '').some(model => model.id === id));
     assert.ok(getVisibleModels(true, '').some(model => model.id === id));
@@ -85,7 +85,7 @@ test('filtered lists preserve saved legacy and unknown IDs', () => {
 
 test('unsupported penalties are removed for every Argon and Flash 3.8 request ID, while supported models retain them', () => {
   const params = { frequency_penalty: 0.5, presence_penalty: 0.6, temperature: 0.7 };
-  for (const id of ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-argon', 'gemini-3.8-flash']) {
+  for (const id of ['gemini-helium', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-argon', 'gemini-3.8-flash']) {
     for (const requestId of [id, ...getReasoningLevels(id).map(level => getRequestModelId(id, level))]) {
       const generation = getGenerationConfig(params, requestId);
       assert.equal('frequencyPenalty' in generation, false);
@@ -141,5 +141,18 @@ test('Neon has four catalog IDs, defaults to High and preserves saved reasoning 
     const config = normalizeModelConfig({model_id:rawId,parameters:{use_stream:true}});
     assert.deepEqual(config, {model_id:'gemini-4-neon',reasoning_level:level,parameters:{use_stream:true}});
     assert.deepEqual(normalizeModelConfig(config),config);
+  }
+});
+
+
+test('Helium uses its four exact catalog IDs, defaults to High and preserves saved settings', () => {
+  assert.deepEqual(getReasoningLevels('gemini-helium'), ['low','medium','high','xhigh']);
+  assert.equal(getRequestModelId('gemini-helium'), 'gemini-helium-high');
+  for (const level of getReasoningLevels('gemini-helium')) {
+    const rawId = `gemini-helium-${level}`;
+    assert.equal(getRequestModelId('gemini-helium', level), rawId);
+    const config = normalizeModelConfig({ model_id: rawId, parameters: { use_stream: true, temperature: 0 } });
+    assert.deepEqual(config, { model_id: 'gemini-helium', reasoning_level: level, parameters: { use_stream: true, temperature: 0 } });
+    assert.deepEqual(normalizeModelConfig(config), config);
   }
 });
